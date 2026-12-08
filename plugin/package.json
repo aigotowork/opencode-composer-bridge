@@ -1,0 +1,10 @@
+{
+  "name": "opencode-composer-bridge-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "OpenCode Desktop receiver for opencode-composer-bridge.",
+  "license": "MIT",
+  "exports": {
+    "./gui-experimental": "./gui-experimental.cjs"
+  }
+}

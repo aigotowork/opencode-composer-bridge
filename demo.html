@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Composer 页面附加测试</title>
+<main id="demo"></main>
+<script type="module">
+import { composer } from './browser.mjs';
+import { mountDemo } from './demo-ui.mjs';
+mountDemo(document.querySelector('#demo'), composer);
+</script>
+</html>
