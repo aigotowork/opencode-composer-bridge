@@ -1,10 +1,10 @@
 import { expect, fn } from 'storybook/test';
 import { mountDemo, demoTokens } from '../demo-ui.mjs';
 
-const paired = { available: true, target: { label: 'Fixture session' }, capabilities: { text: true, image: true } };
+const connected = { available: true, target: { label: 'Fixture session' }, capabilities: { note: true, image: null } };
 function render({ reason, image = true, outcome = 'success', pending = false, comparison = false }) {
   const root = document.createElement(comparison ? 'section' : 'main');
-  const probe = fn(async () => reason ? { available: false, reason } : { ...paired, capabilities: { text: true, image } });
+  const probe = fn(async () => reason ? { available: false, reason } : { ...connected, capabilities: { note: true, image: image ? { mime: 'image/png', maxBytes: 524288, maxCount: 1 } : null } });
   let attempt = 0;
   const attach = fn(async ({ images }) => {
     if (pending) return new Promise(() => {});
@@ -22,14 +22,21 @@ const meta = {
   render, tags: ['autodocs'],
   args: { image: true, outcome: 'success', pending: false },
   argTypes: { image: { control: 'boolean' }, outcome: { control: 'select', options: ['success', 'unconfirmed', 'image_unsupported', 'unreachable'] } },
-  parameters: { docs: { description: { component: 'Canonical demo UI mounted with an injected in-memory Composer port. No credentials, network requests or draft mutations. The public browser SDK is unchanged.' } } },
+   parameters: { docs: { description: { component: 'Canonical demo UI uses the ComposerPort contract. Stories provide an in-memory implementation without network requests or draft mutations.' } } },
 };
 export default meta;
-export const Paired = {};
+export const Connected = {};
 export const TextOnly = { args: { image: false }, play: async ({ canvas }) => { await expect(canvas.getByLabelText('同时附上示例图片')).toBeDisabled(); } };
-export const NotPaired = { args: { reason: 'not_paired' } };
-export const Expired = { args: { reason: 'expired' } };
-export const SessionChanged = { args: { reason: 'session_changed' } };
+export const SessionChanged = { args: { outcome: 'session_changed' }, play: async (context) => {
+  await prepare(context);
+  await context.userEvent.click(context.canvas.getByRole('button', { name: '加入 Composer' }));
+  await expect(context.canvas.getByText('写入期间会话发生变化。请检查当前会话后再试。')).toBeVisible();
+} };
+export const ImageUnreachable = { args: { outcome: 'image_unreachable' }, play: async (context) => {
+  await prepare(context);
+  await context.userEvent.click(context.canvas.getByRole('button', { name: '加入 Composer' }));
+  await expect(context.canvas.getByText('无法读取图片 URL，请检查图片地址和跨源访问权限。')).toBeVisible();
+} };
 export const ComposerUnavailable = { args: { reason: 'composer_unavailable' } };
 export const Unreachable = { args: { reason: 'unreachable' } };
 export const Success = { play: async (context) => {
@@ -73,7 +80,7 @@ export const DesignBoard = {
     const scenarios = [
       { label: 'Ready · text and image', args: {}, ready: true },
       { label: 'Pending · text only', args: { image: false, pending: true }, ready: true, pending: true },
-      { label: 'Unavailable · pairing expired', args: { reason: 'expired' } },
+      { label: 'Unavailable · desktop offline', args: { reason: 'unreachable' } },
     ];
     for (const [index, scenario] of scenarios.entries()) {
       const args = scenario.args;

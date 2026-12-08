@@ -1,341 +1,287 @@
-const { randomBytes, randomUUID } = require("node:crypto")
+const { randomUUID } = require("node:crypto")
 const http = require("node:http")
 const { Schema } = require("effect")
-const { Command, Ipc, Plugin } = require("@opencode/plugin/gui")
-const { Browser } = require("@opencode/plugin/gui/browser")
+const { Ipc, Plugin } = require("@opencode/plugin/gui")
+
+/* __CONTRACT__ */
 
 const browserSource = "__BROWSER_SOURCE__"
+const contractSource = "__CONTRACT_SOURCE__"
 const demoHtml = "__DEMO_HTML__"
-const maxImageBytes = 512 * 1024
-const ImageCapability = { mime: "image/png", maxBytes: maxImageBytes, maxCount: 1 }
-const PngHeader = "89504e470d0a1a0a0000000d49484452"
-const composerSelector = '[data-component="composer"]'
-const attachmentSelector = '[data-component="composer-attachments"]'
-
 const Source = Schema.Struct({
-  url: Schema.optional(Schema.String),
-  label: Schema.optional(Schema.String),
-  selector: Schema.optional(Schema.String),
-  text: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String), label: Schema.optional(Schema.String),
+  selector: Schema.optional(Schema.String), text: Schema.optional(Schema.String),
 })
-const Note = Schema.Struct({
-  comment: Schema.String,
-  source: Schema.optional(Source),
-  image: Schema.optional(Schema.String),
-})
+const Note = Schema.Struct({ comment: Schema.String, source: Schema.optional(Source), image: Schema.optional(Schema.String) })
 const decodeNote = Schema.decodeUnknownSync(Note)
-const Request = { token: Schema.String, requestID: Schema.String }
 const Bridge = Ipc.define({
-  id: "opencode-composer-bridge.sdk-v1-window",
+  id: "opencode-composer-bridge-desktop.composer",
   methods: {
-    pair: { input: Schema.Struct({ preview: Schema.String, label: Schema.String }), output: Schema.Struct({ token: Schema.String, url: Schema.String }) },
-    acknowledge: { input: Schema.Struct({ ...Request, code: Schema.String, image: Schema.Boolean }) },
+    acknowledge: { input: Schema.Struct({ requestID: Schema.String, code: Schema.String, label: Schema.String, image: Schema.Boolean }) },
   },
   events: {
-    probe: Schema.Struct(Request),
-    attach: Schema.Struct({ ...Request, note: Note }),
+    probe: Schema.Struct({ requestID: Schema.String }),
+    attach: Schema.Struct({ requestID: Schema.String, note: Note }),
   },
 })
 
-function previewURL(value) {
-  const url = new URL(value)
-  if (url.username || url.password || (url.protocol !== "https:" &&
-    !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) {
-    throw new Error("Use an HTTPS URL or an HTTP loopback preview.")
+class DraftComposer {
+  constructor(ctx) { this.ctx = ctx }
+
+  current() {
+    const session = this.ctx.sessions.current()
+    const screen = this.ctx.screen.current()
+    const editors = [...document.querySelectorAll('[data-component="composer"] [data-component="composer-editor"][contenteditable="true"]')]
+      .filter((editor) => editor.dir === "auto" && editor.checkVisibility({ contentVisibilityAuto: true }) && !editor.closest("[data-history-preview]"))
+    if (!session || !screen || editors.length !== 1) throw new ComposerError("composer_unavailable")
+    const editor = editors[0]
+    return { session, screen, editor, form: editor.closest('[data-component="composer"]') }
   }
-  return url
-}
 
-function validNote(note) {
-  const source = note.source ?? {}
-  if (!note.comment.trim() || note.comment.length > 2000 || (source.label?.length ?? 0) > 100 ||
-    (source.selector?.length ?? 0) > 500 || (source.text?.length ?? 0) > 2000 || (source.url?.length ?? 0) > 2048) return false
-  if (source.url) {
-    const url = URL.canParse(source.url) && new URL(source.url)
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) return false
+  unchanged(snapshot) {
+    const current = this.current()
+    if (current.session.key !== snapshot.session.key || current.session.visit !== snapshot.session.visit || current.form !== snapshot.form) {
+      throw new ComposerError("session_changed")
+    }
+    return current
   }
-  if (note.image === undefined) return true
-  const bytes = Buffer.from(note.image, "base64")
-  if (bytes.length < 33 || bytes.length > maxImageBytes || bytes.toString("base64") !== note.image ||
-    bytes.subarray(0, 16).toString("hex") !== PngHeader) return false
-  const width = bytes.readUInt32BE(16)
-  const height = bytes.readUInt32BE(20)
-  return width > 0 && width <= 4096 && height > 0 && height <= 4096 && width * height <= 8000000
-}
 
-function findComposer() {
-  const editors = [...document.querySelectorAll(`${composerSelector} [data-component="composer-editor"][contenteditable="true"]`)]
-    .filter((editor) => editor.dir === "auto" && editor.checkVisibility({ contentVisibilityAuto: true }) && !editor.closest("[data-history-preview]"))
-  if (editors.length !== 1) return
-  const editor = editors[0]
-  return { editor, form: editor.closest(composerSelector) }
-}
+  async label(snapshot) {
+    const details = await snapshot.session.server.client.session.get(
+      { sessionID: snapshot.session.id }, { signal: AbortSignal.timeout(500) },
+    ).catch(() => undefined)
+    this.unchanged(snapshot)
+    return details?.title || "当前 OpenCode 会话"
+  }
 
-function waitForDraft(form, find) {
-  return new Promise((resolve) => {
-    const finish = (value) => {
-      observer.disconnect()
-      clearTimeout(timeout)
-      resolve(value)
-    }
-    const check = () => { if (find()) finish(true) }
-    const observer = new MutationObserver(check)
-    const timeout = setTimeout(() => finish(false), 4500)
-    observer.observe(form, { subtree: true, childList: true, attributes: true, characterData: true })
-    check()
-  })
-}
-
-function noteTitles(form) {
-  return [...form.querySelectorAll(`${attachmentSelector} [data-clickable="true"] [data-slot="attachment-card-title"]`)]
-}
-
-function imageFile(encoded, requestID) {
-  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0))
-  return new File([bytes], `composer-${requestID}.png`, { type: "image/png" })
-}
-
-function pasteImage(editor, file) {
-  const data = new DataTransfer()
-  data.items.add(file)
-  return !editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }))
-}
-
-module.exports.default = Plugin.define({
-  setup(ctx) {
-    const bridge = ctx.main(Bridge)
-    const browser = ctx.use(Browser)
-    let target
-    let opening = false
-
-    const current = (token) => {
-      const session = ctx.sessions.current()
-      if (target?.token !== token || session?.visit !== target.visit || session.key !== target.key) {
-        return { code: "session_changed" }
-      }
-      const screen = ctx.screen.current()
-      const dom = findComposer()
-      if (!screen || !dom) return { code: "composer_unavailable" }
-      return { code: "ok", screen, ...dom, images: ctx.app.version === "2.4.5" }
-    }
-
-    const acknowledge = (request, code, image = false) => bridge.acknowledge({
-      token: request.token, requestID: request.requestID, code, image,
-    }).catch((error) => console.error("Composer bridge acknowledgement failed", error))
-
-    bridge.on("probe", (request) => {
-      const state = current(request.token)
-      void acknowledge(request, state.code, state.images)
+  waitFor(form, find) {
+    return new Promise((resolve) => {
+      const finish = (value) => { observer.disconnect(); clearTimeout(timeout); resolve(value) }
+      const check = () => { if (find()) finish(true) }
+      const observer = new MutationObserver(check)
+      const timeout = setTimeout(() => finish(false), 4500)
+      observer.observe(form, { subtree: true, childList: true, attributes: true, characterData: true })
+      check()
     })
+  }
 
-    bridge.on("attach", async (request) => {
-      const { token, requestID, note } = request
+  noteTitles(form) {
+    return [...form.querySelectorAll('[data-component="composer-attachments"] [data-clickable="true"] [data-slot="attachment-card-title"]')]
+  }
+
+  async attach(note, requestID) {
+    const snapshot = this.current()
+    if (note.image) {
+      if (this.ctx.app.version !== "2.4.5") throw new ComposerError("image_unsupported")
+      const bytes = Uint8Array.from(atob(note.image), (character) => character.charCodeAt(0))
+      const file = new File([bytes], `composer-${requestID}.png`, { type: "image/png" })
       try {
-        let state = current(token)
-        if (state.code !== "ok") return void acknowledge(request, state.code)
-        let file
-        if (note.image) {
-          if (!state.images) return void acknowledge(request, "image_unsupported")
-          file = imageFile(note.image, requestID)
-          try {
-            const bitmap = await createImageBitmap(file)
-            bitmap.close()
-          } catch {
-            return void acknowledge(request, "invalid_payload")
-          }
-          state = current(token)
-          if (state.code !== "ok") return void acknowledge(request, state.code)
-        }
-
-        const { form, editor, screen } = state
-        if (file) {
-          if (!pasteImage(editor, file)) return void acknowledge(request, "image_unsupported")
-          const visibleImage = () => [...form.querySelectorAll(`${attachmentSelector} img`)].some((img) => img.alt === file.name)
-          if (!await waitForDraft(form, visibleImage)) return void acknowledge(request, "unconfirmed")
-          const afterImage = current(token)
-          if (afterImage.code !== "ok" || afterImage.form !== form) return void acknowledge(request, "unconfirmed")
-        }
-
-        const previous = new Set(noteTitles(form))
-        const { label, selector, text, url } = note.source ?? {}
-        const comment = note.comment.trim()
-        const subject = [
-          url && `page ${JSON.stringify(url)}`,
-          selector && `element ${JSON.stringify(selector)}`,
-          text && `selected text ${JSON.stringify(text)}`,
-        ].filter(Boolean).join("; ") || "feedback from a web page"
-        screen.composer.attach({
-          type: "note", origin: ctx.id, commentID: requestID,
-          label: label?.trim() || selector || "网页评论", icon: "globe", subject, comment,
-        })
-        const visibleNote = () => noteTitles(form).some((title) => !previous.has(title) && title.textContent === comment)
-        const visible = await waitForDraft(form, visibleNote)
-        void acknowledge(request, visible && current(token).form === form ? "ok" : "unconfirmed", !!file)
-      } catch (error) {
-        console.error("Composer bridge draft write failed", error)
-        void acknowledge(request, "unconfirmed")
-      }
+        const bitmap = await createImageBitmap(file)
+        bitmap.close()
+      } catch { throw new ComposerError("invalid_payload") }
+      this.unchanged(snapshot)
+      const data = new DataTransfer()
+      data.items.add(file)
+      const accepted = !snapshot.editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }))
+      if (!accepted) throw new ComposerError("image_unsupported")
+      const visible = await this.waitFor(snapshot.form, () => [...snapshot.form.querySelectorAll('[data-component="composer-attachments"] img')].some((img) => img.alt === file.name))
+      if (!visible) throw new ComposerError("unconfirmed")
+      try { this.unchanged(snapshot) } catch { throw new ComposerError("unconfirmed") }
+    }
+    this.unchanged(snapshot)
+    const previous = new Set(this.noteTitles(snapshot.form))
+    const { label, selector, text, url } = note.source ?? {}
+    const comment = note.comment.trim()
+    const subject = [
+      url && `page ${JSON.stringify(url)}`, selector && `element ${JSON.stringify(selector)}`,
+      text && `selected text ${JSON.stringify(text)}`,
+    ].filter(Boolean).join("; ") || "feedback from a web page"
+    snapshot.screen.composer.attach({
+      type: "note", origin: this.ctx.id, commentID: requestID,
+      label: label?.trim() || selector || "网页评论", icon: "globe", subject, comment,
     })
+    const visible = await this.waitFor(snapshot.form, () => this.noteTitles(snapshot.form).some((title) => !previous.has(title) && title.textContent === comment))
+    if (!visible) throw new ComposerError("unconfirmed")
+    try { this.unchanged(snapshot) } catch { throw new ComposerError("unconfirmed") }
+  }
+}
 
-    function command(id, title, slash, external) {
-      ctx.add(Command, {
-        id, title, slash: { name: slash, arguments: true },
-        async run(input) {
-          if (opening) return
-          const session = ctx.sessions.current()
-          const live = browser()
-          if (!session || !ctx.screen.current() || !findComposer() || (!external && live.status !== "active")) {
-            ctx.toast.show({ variant: "error", title: "请先打开一个可编辑的 OpenCode 会话" })
-            return
-          }
-          opening = true
-          try {
-            const address = input?.trim() || ctx.options?.previewURL || ""
-            const preview = address && previewURL(address).href
-            const details = await session.server.client.session.get({ sessionID: session.id }, { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
-            if (details?.parentID) throw new Error("请在普通会话中配对")
-            if (ctx.sessions.current()?.visit !== session.visit) throw new Error("会话已切换，请重新配对")
-            const paired = await bridge.pair({ preview, label: details?.title || "配对时选定的 OpenCode 会话" })
-            if (ctx.sessions.current()?.visit !== session.visit) throw new Error("会话已切换，请重新配对")
-            if (!external && !live.value.canOpen(session, paired.url)) throw new Error("当前会话不能打开此页面")
-            target = { token: paired.token, visit: session.visit, key: session.key }
-            if (external) ctx.system.openExternal(paired.url)
-            else live.value.open(session, paired.url)
-          } catch (error) {
-            ctx.toast.show({ variant: "error", title: "无法打开配对页面", description: String(error) })
-          } finally {
-            opening = false
-          }
-        },
-      })
+class DesktopTarget {
+  constructor(windows) {
+    this.windows = windows
+    this.listeners = new Map()
+    this.last = windows.focused()?.id ?? windows.list()[0]?.id
+    for (const window of windows.list()) this.track(window)
+    this.offOpen = windows.on("open", (window) => this.track(window))
+    this.offClose = windows.on("close", (window) => this.untrack(window))
+  }
+
+  track(window) {
+    const focus = () => { this.last = window.id }
+    window.on("focus", focus)
+    this.listeners.set(window, focus)
+    if (this.last === undefined) this.last = window.id
+  }
+
+  untrack(window) {
+    window.removeListener("focus", this.listeners.get(window))
+    this.listeners.delete(window)
+    if (this.last === window.id) this.last = this.windows.list().find((item) => item.id !== window.id)?.id
+  }
+
+  current() {
+    const window = this.windows.focused() ?? this.windows.get(this.last)
+    if (!window || window.isDestroyed()) throw new ComposerError("composer_unavailable")
+    return window.id
+  }
+
+  dispose() {
+    this.offOpen()
+    this.offClose()
+    for (const window of [...this.listeners.keys()]) this.untrack(window)
+  }
+}
+
+class ComposerBridgeServer {
+  constructor(ctx) {
+    this.ctx = ctx
+    this.target = new DesktopTarget(ctx.windows)
+    this.pending = new Map()
+    this.provider = ctx.provide(Bridge, { acknowledge: (result, caller) => this.acknowledge(result, caller) })
+    this.server = http.createServer((request, response) => {
+      void this.handle(request, response).catch((error) => this.reply(response, 500, { code: error.code ?? "unconfirmed" }))
+    })
+    this.server.requestTimeout = 10000
+  }
+
+  reply(response, status, body, type = "application/json; charset=utf-8") {
+    if (response.destroyed || response.writableEnded) return
+    response.writeHead(status, {
+      "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    })
+    response.end(type.startsWith("application/json") ? JSON.stringify(body) : body)
+  }
+
+  async handle(request, response) {
+    response.setHeader("Access-Control-Allow-Origin", "*")
+    response.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type")
+    response.setHeader("Access-Control-Allow-Private-Network", "true")
+    if (request.method === "OPTIONS") { response.writeHead(204).end(); return }
+    const assets = { "/demo": [demoHtml, "text/html; charset=utf-8"], "/browser.mjs": [browserSource, "text/javascript; charset=utf-8"], "/contract.mjs": [contractSource, "text/javascript; charset=utf-8"] }
+    if (request.method === "GET" && assets[request.url]) {
+      const [body, type] = assets[request.url]
+      return this.reply(response, 200, body, type)
     }
-
-    command("open", "Composer：打开已配对网页", "composer-open", false)
-    command("external", "Composer：在系统浏览器打开已配对网页", "composer-external", true)
-  },
-
-  async main(ctx) {
-    const pairings = new Map()
-    const byWindow = new Map()
-    const statusByCode = {
-      session_changed: 409, composer_unavailable: 409, image_unsupported: 422,
-      invalid_payload: 400, unconfirmed: 504,
-    }
-
-    function expire(token) {
-      const entry = pairings.get(token)
-      if (!entry) return
-      clearTimeout(entry.expiry)
-      pairings.delete(token)
-      byWindow.delete(entry.window)
-      for (const pending of entry.pending.values()) pending.finish(410, { code: "expired" })
-    }
-
-    const server = http.createServer(async (request, response) => {
-      const origin = request.headers.origin
-      const bridgeOrigin = `http://127.0.0.1:${server.address().port}`
-      const path = request.url
-      const reply = (status, body, type = "application/json; charset=utf-8") => {
-        if (response.destroyed || response.writableEnded) return
-        response.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer",
-          "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'" })
-        response.end(type.startsWith("application/json") ? JSON.stringify(body) : body)
-      }
-      if (request.headers.host !== new URL(bridgeOrigin).host) return reply(403, { code: "wrong_origin" })
-      if (request.method === "GET" && path === "/demo") return reply(200, demoHtml, "text/html; charset=utf-8")
-      if (request.method === "GET" && path === "/browser.mjs") return reply(200, browserSource, "text/javascript; charset=utf-8")
-
-      const action = /^\/v1\/composer\/(probe|attach)$/.exec(path)?.[1]
-      if (!action) return reply(404, { code: "unreachable" })
-      if (!origin || (origin !== bridgeOrigin && ![...pairings.values()].some((entry) => entry.origin === origin))) {
-        return reply(403, { code: "wrong_origin" })
-      }
-      response.setHeader("Access-Control-Allow-Origin", origin)
-      response.setHeader("Vary", "Origin")
-      if (request.method === "OPTIONS") {
-        response.setHeader("Access-Control-Allow-Methods", "POST")
-        response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        if (request.headers["access-control-request-private-network"] === "true") response.setHeader("Access-Control-Allow-Private-Network", "true")
-        response.writeHead(204).end()
-        return
-      }
-      if (request.method !== "POST" || request.headers["content-type"] !== "application/json") return reply(400, { code: "invalid_payload" })
-      const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.authorization)?.[1]
-      const entry = pairings.get(token)
-      if (!entry) return reply(410, { code: "expired" })
-      if (entry.origin !== origin) return reply(403, { code: "wrong_origin" })
-      if (entry.pending.size >= 2 || [...entry.pending.values()].some((pending) => pending.action === action)) {
-        return reply(409, { code: "busy" })
-      }
-
-      let note
+    const action = new RegExp(`^${BridgeContract.path}/(probe|attach)$`).exec(request.url)?.[1]
+    if (!action) return this.reply(response, 404, { code: "unreachable" })
+    if (request.method !== "POST") return this.reply(response, 405, { code: "invalid_payload" })
+    let note
+    if (action === "attach") {
       try {
         const chunks = []
         let length = 0
         for await (const chunk of request) {
           length += chunk.length
-          if (length > (action === "attach" ? 720000 : 64)) return reply(413, { code: "invalid_payload" })
+          if (length > 720000) throw new ComposerError("invalid_payload")
           chunks.push(chunk)
         }
-        if (action === "attach") {
-          note = decodeNote(JSON.parse(Buffer.concat(chunks).toString("utf8")))
-          if (!validNote(note)) return reply(400, { code: "invalid_payload" })
-        }
-      } catch {
-        return reply(400, { code: "invalid_payload" })
-      }
-      if (pairings.get(token) !== entry) return reply(410, { code: "expired" })
-      if ([...entry.pending.values()].some((pending) => pending.action === action)) return reply(409, { code: "busy" })
-      const requestID = randomUUID()
-      const finish = (status, body) => {
-        clearTimeout(timeout)
-        entry.pending.delete(requestID)
-        reply(status, body)
-      }
-      const timeout = setTimeout(() => finish(504, { code: action === "probe" ? "unreachable" : "unconfirmed" }), action === "probe" ? 2500 : 14000)
-      entry.pending.set(requestID, { action, finish })
-      try {
-        if (action === "attach") provider.emit("attach", { token, requestID, note }, entry.window)
-        else provider.emit("probe", { token, requestID }, entry.window)
-      } catch {
-        finish(503, { code: action === "probe" ? "unreachable" : "unconfirmed" })
-      }
-    })
-    server.requestTimeout = 10000
-    await new Promise((resolve, reject) => {
-      server.once("error", reject)
-      server.listen(0, "127.0.0.1", resolve)
-    })
-
-    const provider = ctx.provide(Bridge, {
-      pair({ preview, label }, caller) {
-        const port = server.address().port
-        const url = previewURL(preview || `http://127.0.0.1:${port}/demo`)
-        const token = randomBytes(32).toString("hex")
-        expire(byWindow.get(caller.window))
-        byWindow.set(caller.window, token)
-        pairings.set(token, { window: caller.window, origin: url.origin, label, pending: new Map(), expiry: setTimeout(() => expire(token), 30 * 60 * 1000) })
-        url.hash += `&__oc_composer=${port}.${token}`
-        return { token, url: url.href }
-      },
-      acknowledge({ token, requestID, code, image }, caller) {
-        const entry = pairings.get(token)
-        const pending = entry?.pending.get(requestID)
-        if (!pending || entry.window !== caller.window) return
-        if (pending.action === "probe") {
-          if (code !== "ok") return pending.finish(200, { available: false, reason: code })
-          return pending.finish(200, { available: true, target: { label: entry.label }, capabilities: { note: true, image: image ? ImageCapability : null } })
-        }
-        if (code === "ok") pending.finish(200, { id: requestID, images: image ? 1 : 0 })
-        else pending.finish(statusByCode[code] ?? 500, { code })
-      },
-    })
-
-    ctx.log.write("info", "OpenCode Composer Bridge listening")
-    return () => {
-      for (const token of pairings.keys()) expire(token)
-      server.close()
-      server.closeAllConnections()
+        note = decodeNote(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+        AttachmentPayload.validate(note)
+        if (note.image !== undefined) AttachmentPayload.validateBase64(note.image)
+      } catch { return this.reply(response, 400, { code: "invalid_payload" }) }
     }
+    let window
+    try { window = this.target.current() } catch {
+      return this.reply(response, action === "probe" ? 200 : 409, action === "probe" ? this.probeResult({ available: false, reason: "composer_unavailable" }) : { code: "composer_unavailable" })
+    }
+    if ([...this.pending.values()].some((pending) => pending.window === window && pending.action === action)) {
+      return this.reply(response, 409, { code: "busy" })
+    }
+    const requestID = randomUUID()
+    const finish = (status, body) => {
+      clearTimeout(timeout)
+      this.pending.delete(requestID)
+      this.reply(response, status, body)
+    }
+    const timeout = setTimeout(() => finish(504, { code: action === "probe" ? "unreachable" : "unconfirmed" }), action === "probe" ? 1000 : 14000)
+    this.pending.set(requestID, { action, window, finish })
+    try { this.provider.emit(action, { requestID, ...(note && { note }) }, window) } catch {
+      finish(503, { code: action === "probe" ? "unreachable" : "unconfirmed" })
+    }
+  }
+
+  probeResult(state) { return { bridge: BridgeContract.name, version: BridgeContract.version, ...state } }
+
+  acknowledge({ requestID, code, label, image }, caller) {
+    const pending = this.pending.get(requestID)
+    if (!pending || pending.window !== caller.window) return
+    if (pending.action === "probe") {
+      const state = code === "ok"
+        ? { available: true, target: { label }, capabilities: { note: true, image: image ? BridgeContract.image : null } }
+        : { available: false, reason: code }
+      return pending.finish(200, this.probeResult(state))
+    }
+    if (code === "ok") return pending.finish(200, { id: requestID, images: image ? 1 : 0 })
+    const status = { busy: 409, session_changed: 409, composer_unavailable: 409, invalid_payload: 400, image_unsupported: 422, unconfirmed: 504 }
+    pending.finish(status[code] ?? 500, { code })
+  }
+
+  async start() {
+    try {
+      for (const port of BridgeContract.ports) {
+        try {
+          await new Promise((resolve, reject) => {
+            const error = (cause) => { this.server.removeListener("listening", listening); reject(cause) }
+            const listening = () => { this.server.removeListener("error", error); resolve() }
+            this.server.once("error", error)
+            this.server.once("listening", listening)
+            this.server.listen(port, "127.0.0.1")
+          })
+          this.ctx.log.write("info", `Composer bridge listening on 127.0.0.1:${port}`)
+          return
+        } catch (error) { if (error.code !== "EADDRINUSE") throw error }
+      }
+      throw new Error("Composer bridge ports are unavailable")
+    } catch (error) { this.dispose(); throw error }
+  }
+
+  dispose() {
+    for (const pending of this.pending.values()) pending.finish(503, { code: "unconfirmed" })
+    this.target.dispose()
+    this.server.close()
+    this.server.closeAllConnections()
+  }
+}
+
+module.exports.default = Plugin.define({
+  setup(ctx) {
+    const bridge = ctx.main(Bridge)
+    const draft = new DraftComposer(ctx)
+    let attaching = false
+    const acknowledge = (requestID, code, label = "", image = false) => bridge.acknowledge({ requestID, code, label, image })
+      .catch((error) => console.error("Composer bridge acknowledgement failed", error))
+    bridge.on("probe", async ({ requestID }) => {
+      try {
+        const snapshot = draft.current()
+        const label = await draft.label(snapshot)
+        void acknowledge(requestID, "ok", label, ctx.app.version === "2.4.5")
+      } catch (error) { void acknowledge(requestID, error.code ?? "composer_unavailable") }
+    })
+    bridge.on("attach", async ({ requestID, note }) => {
+      if (attaching) return void acknowledge(requestID, "busy")
+      attaching = true
+      try {
+        await draft.attach(note, requestID)
+        void acknowledge(requestID, "ok", "", !!note.image)
+      } catch (error) { void acknowledge(requestID, error.code ?? "unconfirmed") }
+      finally { attaching = false }
+    })
+  },
+  async main(ctx) {
+    const server = new ComposerBridgeServer(ctx)
+    await server.start()
+    return () => server.dispose()
   },
 })

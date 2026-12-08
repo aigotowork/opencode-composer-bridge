@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.3.0 — 直接发现本机 Composer（2026-12-09）
+
+- 统一使用三个固定端口顺序发现，插件监听首个可用端口。
+- 删除页面打开命令、配对凭证、URL fragment、sessionStorage 和自定义宿主适配分支。
+- 每次请求使用最近激活的 Desktop 窗口及其当前会话。
+- 图片输入统一支持 PNG Blob/File、base64、data URL、HTTP(S) URL。
+- 引入共享运行时契约和明确的客户端、接收端、窗口目标及草稿对象；同步替换文档和测试。
+
 ## 0.2.0 — 开源准备（2026-12-09）
 
 - 项目从 `composer-page-sdk` 更名为 `opencode-composer-bridge`；Desktop 包更名为 `opencode-composer-bridge-desktop`。

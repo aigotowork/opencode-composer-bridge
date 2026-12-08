@@ -1,52 +1,38 @@
-# 发布流程
+# 验证与发布
 
-## 发布对象
+## 分发对象
 
-源码仓库：`https://github.com/aigotowork/opencode-composer-bridge`，MIT，当前版本 `0.2.0`。根包保留 `private: true`，防止误发 npm；当前分发方式是 GitHub clone + 本地 SDK 安装。`plugin/` 是 Desktop 加载目录，不是网页依赖。
+GitHub：`https://github.com/aigotowork/opencode-composer-bridge`，MIT。根包是网页 SDK，`plugin/` 是 Desktop 加载包，版本保持一致。当前通过 GitHub clone 与本地 SDK 安装分发；包保留 `private: true`，不发布 npm registry。
 
-## 自动检查
-
-在干净的独立 checkout 中使用 Node.js 24+：
+## 固定候选检查
 
 ```sh
 npm ci
-npm test
 npm run build
 git diff --exit-code -- plugin/gui-experimental.cjs
+npm test
 npm run build-storybook
+npx playwright install chromium
 npx storybook tools test run
 npm pack --dry-run
 ```
 
-检查 SDK 包只包含 `browser.mjs`、`browser.d.mts`、README、LICENSE 与 package.json。开发依赖、日志和工作记录不进入 SDK tarball。GitHub 源码保留 Storybook、测试、文档与 Desktop 源码；排除本机 `.controller/` 工作记录。
+SDK 包应包含 `browser.mjs`、`browser.d.mts`、`contract.mjs`、README、LICENSE、package.json，共 6 个文件。将实际 tarball 安装到仓库外消费项目，检查公共导入与声明路径。源码仓库包含 Desktop、示例、测试与文档，不包含日志、依赖和本地任务记录。
 
-将 `npm pack` 产生的 tarball 安装到 checkout 之外的临时消费项目，验证 `import { composer } from "opencode-composer-bridge"` 和类型解析。无宿主的 Node 环境 `probe()` 应返回 `not_paired`。
+## 验证层次
 
-## Desktop 人工验收
+自动测试覆盖：三个端口顺序发现、错误服务跳过、无凭证请求、图片归一化与输入限制、HTTP 接收端、IPC 定向回执、最近窗口选择、端口回退与资源清理。Storybook 检查 UI 交互与无障碍。
 
-以下需要实际 Desktop 与浏览器，不可用 fixtures 的成功替代：
+Desktop GUI 接口是实验性的；真实客户端验收应检查内置与系统浏览器的评论/图片草稿、切换窗口与会话、浏览器网络权限，以及不自动发送消息。自动 IPC fixtures 不等同于实际 Desktop DOM 和编辑器集成。本次架构修改的自动测试结果不能替代原生 UI 实测。
 
-1. 将独立 checkout 的 `plugin/` 加入 Desktop 全局配置，确认命令加载。
-2. 在普通会话打开内置演示页；评论与 PNG 出现在草稿，正文保持原样，消息未发送。
-3. 从系统浏览器入口重复；同标签页同路径刷新仍可探测；未配对的新标签页不可写入。
-4. 切换会话，旧标签页写入被拒绝；重新配对后恢复。
-5. 新配对撤销旧凭证；到期或插件重载后不可继续使用。
-6. 独立预览页检查 CSP 与本机网络权限，并记录确切操作系统、浏览器和 Desktop 版本。
-7. 对不确定写入先检查草稿，验证 UI 不会自动重试造成重复。
+## 发布
 
-README 中的 macOS/Desktop 2.4.5 实测说明来自改名前的验证记录；每次正式版本发布仍需对该候选重新执行人工验收，记录尚未验证的平台。
+对检查过的固定 commit 创建版本 tag 和 GitHub Release，说明真实执行的平台与 Desktop 版本。不得将 fixtures 结果描述为真实 Desktop 验证。源代码推送与正式 Release、npm 发布是不同动作。
 
-## 发布版本
+## 0.3.0 验证结果（2026-12-09）
 
-对已通过检查的固定 commit 创建 tag 和 GitHub Release，在说明中列出确切兼容版本、检查结果和限制。不要将本地准备或旧版人工验证写成当前候选的完整端到端验收。
-
-当前开源准备不自动发布 npm 包或正式 Release。未来发布 npm 前，应决定 SDK 与 Desktop 的安装分发方式，核对包名可用性、文件清单与安装后验证，再移除对应包的 `private`。
-
-## 2026-12-09 开源准备验证记录
-
-- Node.js 24.21.0；`npm ci` 成功，依赖审计未报告漏洞。
-- `npm run build` 成功；`npm test` 的 4 项 SDK/产物回归测试通过。
-- `npm run build-storybook` 成功；14 项 Storybook 交互测试通过，14 个 stories 的无障碍检查无违规。
-- 原有本机 Chromium 缓存缺少 ICU 数据，改用临时目录中的完整 Playwright Chromium 安装后通过检查；未修改项目测试规则。
-- `npm pack` 确认 SDK 仅有 5 个预期文件；仓库外临时项目安装 tarball 后，公共包导入、无宿主探测及导出声明路径检查通过。
-- 此轮未重新执行真实 Desktop 的附件写入验收；现有人工兼容证据仍限定为 README 所述的改名前 macOS/Desktop 2.4.5 验证。GitHub 开源源码不等同于正式兼容性发布。
+- Node.js 24.21.0；依赖审计未报告漏洞。
+- 插件构建成功，13 项 SDK、HTTP、IPC、窗口生命周期和原生 note 契约测试通过。
+- Storybook 构建成功，13 项交互测试通过，13 个 stories 无无障碍违规。
+- 实际 SDK tarball 仅含预期 6 个文件；仓库外安装后，公共导入、共享契约模块解析与类型声明路径检查通过。
+- 未对真实 Desktop 窗口执行本次候选的端到端附件操作；原生编辑器和浏览器本机网络权限仍属于真实环境验证范围。

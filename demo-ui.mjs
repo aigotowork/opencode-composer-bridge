@@ -43,14 +43,13 @@ export function mountDemo(root, composer) {
   const connection = root.querySelector('#connection');
   const check = root.querySelector('#check');
   const messages = {
-    not_paired: '页面尚未配对。请在目标 OpenCode 会话中运行「Composer：打开已配对网页」。',
-    expired: '配对链接已过期。请在目标会话重新打开页面。',
-    session_changed: '配对的会话已离开。请在目标会话重新配对。',
+    session_changed: '写入期间会话发生变化。请检查当前会话后再试。',
     composer_unavailable: '目标 Composer 暂不可用。请回到可编辑的普通会话。',
     unreachable: '无法连接桌面接收端。请检查 OpenCode 插件或浏览器的本机网络权限。',
     busy: '上一条请求还在处理。',
     unconfirmed: '未确认全部内容已加入；请先检查左侧草稿，避免重复添加。',
     image_unsupported: '当前 Composer 不支持这个图片附件。',
+    image_unreachable: '无法读取图片 URL，请检查图片地址和跨源访问权限。',
     invalid_payload: '评论或图片格式不符合要求。',
   };
   let selected;

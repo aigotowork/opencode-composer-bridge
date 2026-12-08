@@ -2,38 +2,30 @@ import { Meta } from '@storybook/addon-docs/blocks';
 
 <Meta title="Guide/Getting started" />
 
-# Composer SDK workbench
+# Composer Bridge workbench
 
-## Getting started
+Run `npm ci`, then `npm run storybook`. Build with `npm run build-storybook`, test with `npx storybook tools test run`.
 
-Run `npm install`, then `npm run storybook`. Build with `npm run build-storybook`. The standalone `demo.html` and bundled desktop demo both mount `demo-ui.mjs`; this is their real form, selection, capability gating and submission feedback.
+## Consumer contract
 
-## Contracts and boundaries
+The production demo and stories mount the same `mountDemo(root, composer)` UI. The dependency implements `ComposerPort`: `probe()` and `attach(input)`. Production uses `ComposerClient`, discovering the Desktop HTTP bridge on three fixed ports. Stories provide an isolated in-memory implementation: no network or actual draft writes.
 
-`mountDemo(root, composer)` accepts the same `probe()` / `attach()` port used by `browser.mjs`. Production supplies the exported SDK. Stories supply a local deterministic port: no Composer host, credentials, pairing storage, fetch replacement or real draft mutation. Successful attach clears the unchanged submitted comment, retains selection, and says the draft has not been sent. Errors preserve the comment and re-probe capabilities. Unconfirmed delivery tells the user to inspect the draft before repeating.
+## States
 
-The browser SDK validates a nonempty comment up to 2000 characters and at most one PNG Blob, at most 512 KiB. Story fixtures exercise UI contracts; they do not verify transport, pairing expiry, PNG encoding, native network permissions or the receiver transaction. `desktop.cjs` remains CommonJS; the public browser SDK remains dependency-free.
+| State | Visible behavior |
+| --- | --- |
+| Connected | Target label, selectable element, editable comment |
+| Text Only | Image control disabled |
+| Composer Unavailable / Unreachable | Explanation, submit disabled |
+| Session Changed / Image Unreachable | Input retained, recovery message |
+| Success / Image Success | Receipt message, unchanged submitted comment cleared |
+| Pending | Duplicate submission disabled |
+| Unconfirmed | Check the real draft before repeating |
+| Error Recovery | Rejected submission can be retried by the user |
+| Design Board | Ready, pending and offline samples with local token controls |
 
-## Foundations
+## Foundations and limits
 
-`demo-ui.mjs` owns canonical `--demo-accent`, `--demo-space`, `--demo-font` defaults. Design Board applies the first two to its isolated canonical demo roots; Reset tokens restores defaults. Accent is visible on selected target outlines. The ready and pending samples start with a selected target, making accent changes immediately visible. Controls do not persist to production.
+`demoTokens` in `demo-ui.mjs` owns canonical style defaults. Design Board changes only local preview variables and resets to those defaults. Native controls expose selected targets with `aria-pressed`.
 
-## Scenario / state map
-
-| Scenario | Stories | Meaning |
-| --- | --- | --- |
-| No selection or empty comment | Paired | Submit disabled |
-| No image capability | Text Only | Image disabled |
-| Probe unavailable | Not Paired, Expired, Session Changed, Composer Unavailable, Unreachable | Recovery instructions and disabled submit |
-| Select + comment + attach | Success, Image Success | Text / image receipts, comment cleared |
-| Request in progress | Pending | Duplicate submit disabled |
-| Uncertain receipt | Unconfirmed | Comment retained, inspect draft |
-| Rejected attach / retry | Error Recovery | Error then successful retry |
-| Long content / narrow viewport | Long Comment, all stories via viewport | Native textarea wrapping and responsive canonical max width |
-| Token comparisons | Design Board | Named ready/image, pending/text-only and expired samples, local token controls/reset |
-
-Focus uses native controls and selected targets expose `aria-pressed`. Pending is a deterministic unresolved fixture, not an actual timeout. Browser SDK transport and desktop receiver need their own integration environment.
-
-## Verification and fixture limits
-
-Play tests drive selection, input, disabled states, success, image success, pending, unconfirmed, retry and token reset. `npm run build` regenerates the desktop plugin while inlining demo UI into the embedded HTML, so its existing two-route HTTP delivery remains usable. Synthetic session labels carry no real pairing data.
+The UI consumes Blob images from its sample generator. The SDK additionally accepts base64, PNG data URL and HTTP(S) URL; these transport/input paths are covered by SDK tests, not by UI fixtures. HTTP/IPC tests do not establish native Desktop attachment rendering. Production requests only add to the current draft; they never send a message.

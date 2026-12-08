@@ -1,64 +1,61 @@
-# 架构与信任边界
+# 对象模型与架构
 
-[返回 README](../README.md)
+[README](../README.md)
 
-## 当前实现
+## 职责与契约
+
+| 对象 | 拥有的职责 |
+| --- | --- |
+| `BridgeContract` | 三个固定端口、HTTP 路径、服务身份、PNG 能力限制的唯一运行时定义 |
+| `AttachmentPayload` | 评论、来源上下文和 PNG 传输值的边界验证；浏览器与 Desktop 复用 |
+| `ComposerPort` | UI 依赖的 `probe()` / `attach()` 契约 |
+| `ComposerClient` | 实现网页端口、顺序发现本机接收端、提交一次附件 |
+| `ImageAttachment` | Blob、base64、data URL、HTTP(S) URL 归一化为 PNG base64 |
+| `ComposerBridgeServer` | 主进程 HTTP 监听、负载校验、请求生命周期、定向 IPC 与回执 |
+| `DesktopTarget` | 当前/最近激活的 Desktop 窗口，跟随打开、关闭和 focus 事件 |
+| `DraftComposer` | GUI 窗口中的当前草稿、会话一致性、原生 note 与图片写入确认 |
+
+`browser.d.mts` 定义公共调用契约；`contract.mjs` 定义跨进程共享规则。构建将契约、SDK 与演示页内联到单个 GUI 插件产物，运行时不依赖网页项目源码目录。
 
 ```mermaid
 sequenceDiagram
-    participant User as 用户
-    participant GUI as Desktop 窗口插件
-    participant Main as Desktop 本机接收端
-    participant Page as 网页 SDK
-    User->>GUI: 在目标会话打开页面
-    GUI->>Main: 配对来源与窗口
-    Main-->>GUI: 带短期凭证的 URL
-    GUI->>Page: 打开配对 URL
-    Page->>Main: probe / attach（loopback HTTP）
-    Main->>GUI: 定向 IPC
-    GUI->>GUI: 核对会话访问，写草稿并观察附件
-    GUI-->>Main: 确认或错误
-    Main-->>Page: 回执
-    User->>GUI: 检查草稿，自行发送
+    participant Page as 网页 ComposerClient
+    participant Main as ComposerBridgeServer
+    participant Target as DesktopTarget
+    participant Draft as 窗口 DraftComposer
+    Page->>Main: 依次探测三个固定端口
+    Main->>Target: 当前或最近激活窗口
+    Main->>Draft: 定向 IPC probe
+    Draft-->>Page: 经主进程返回当前能力
+    Page->>Page: 归一化图片，重新发现服务
+    Page->>Main: attach（无凭证）
+    Main->>Draft: 对请求接收时的窗口定向写入
+    Draft->>Draft: 快照当前会话，写附件，观察确认
+    Draft-->>Page: 经主进程返回回执
 ```
 
-[`browser.mjs`](../browser.mjs) 是无运行时依赖的 ESM SDK。首次调用时优先使用宿主接口，否则读取配对信息并请求 `http://127.0.0.1:<随机端口>/v1/composer/{probe,attach}`。
+## 目标含义
 
-[`desktop.cjs`](../desktop.cjs) 同时包含 GUI `setup` 与主进程 `main`。主进程只监听 IPv4 loopback 随机端口，校验 Host、页面 Origin、Bearer 凭证和负载；通过带窗口目标的 IPC 联系 GUI。GUI 再核对当前会话的 key 与 visit，以及唯一可见、可编辑的 Composer。
+主进程优先使用 `ctx.windows.focused()`；没有聚焦的 Desktop 窗口时，使用最近收到 focus 事件的窗口。初始没有记录则使用窗口列表第一个。窗口关闭时清理监听并选取剩余窗口，不写已关闭窗口。
 
-评论调用 `screen.composer.attach({ type: "note" })`；确认依赖原生评论卡片 DOM。图片通过该版本编辑器的合成 paste 入口，不使用系统剪贴板，并观察图片缩略图确认。DOM 与图片粘贴是版本相关的兼容边界；更高版本需要重新实测。
+每次请求选择目标，不存在跨请求的会话绑定。一次写入开始后，`DraftComposer` 保存会话 key、visit 与 form，并在异步图片处理和附件确认间验证同一个草稿。不会因为过程中切换会话而把剩余附件写到另一个会话。
 
-## 配对生命周期
+## 生命周期
 
-| 事件 | 结果 |
-| --- | --- |
-| 从窗口配对 | 生成 32 字节随机凭证，绑定窗口、预览 Origin 与会话访问 |
-| 同一窗口再次配对 | 撤销旧凭证 |
-| 30 分钟到期 / 插件卸载 | 清除配对与待处理请求 |
-| 切换会话访问 | GUI 拒绝旧目标写入 |
-| 页面读取 fragment | 清理地址栏，尝试在当前标签页按路径与查询串保存凭证 |
+插件 `main()` 依次尝试三个端口，启动首个可监听端口；三个端口都不可用时明确启动失败，不选择随机第四端口。卸载或重载时停止 HTTP 服务、结束待处理请求、清理窗口事件监听。
 
-凭证授予受信页面来源向草稿附加内容的权限。同源脚本（包括第三方依赖和发生 XSS 后的代码）可能访问配对信息。不能把它当作对页面恶意脚本的隔离方案。
+同一窗口同类请求只允许一个在途操作，GUI 还保留写入中的状态直到真实写入结束。HTTP 超时不会解除 GUI 正在执行的写入锁。
 
-此桥没有会话列表 API、消息发送 API、读取文件或执行命令 API。Origin 与短期凭证不替代用户检查草稿的责任；请只配对可信页面。
+## 草稿接口
 
-## 自定义宿主协议（适配点）
+评论使用 `screen.composer.attach({ type: "note", ... })`；将网页 source 转成原生 `label` 与 `subject`。图片通过 Desktop 2.4.5 的编辑器 paste 入口转换成原生附件，不使用系统剪贴板。两者均观察附件 DOM 确认。
 
-SDK 识别以下本项目定义的接口：
+图片与评论依次写入，不能回滚成原子事务；`unconfirmed` 可能表示部分成功。浏览器 SDK 不重试写入。
 
-```js
-window.opencodeComposer = {
-  version: 1,
-  async request(action, body) {
-    // action: "probe" | "attach"
-    // 由宿主实现身份校验、会话绑定、写入与回执。
-    // 失败返回 { code }；成功形状见 API 文档。
-  },
-};
-```
+## 服务边界
 
-这是一个**待宿主实现的适配契约**，不是 OpenCode 2.4.5 自带的页面全局对象。本项目未提供任意页面自动注入；普通网页自行定义这个对象不会获得 Desktop 权限。
+HTTP 服务运行在 Desktop 主进程，监听本机 IPv4 loopback，独立于 OpenCode 后台服务端口。不需要额外进程，也不向局域网监听。
 
-宿主 `attach` 接收的是传输负载 `{ comment, source, image? }`，其中 `image` 是 SDK 编码后的 PNG base64 字符串，不是原始 `images: Blob[]`。宿主返回与 HTTP 接收端相同的 probe 或 attach 结果，也可以返回 `{ code }`。该路径没有 SDK 内置超时，宿主需要管理自己的请求生命周期。
+服务无认证、无 Origin 限制；能访问 loopback 的网页可以添加附件。服务没有草稿读取、会话枚举、消息发送、文件读取或命令执行接口。图片 URL 在网页侧读取，Desktop 只接收归一化 PNG 数据。
 
-未来宿主集成可在此复用同一 API；当前发布可用路径仍是用户从 Desktop 命令打开配对页面。
+内置浏览器与外部浏览器没有协议分支，不使用页面全局对象注入，也没有 URL 配对、凭证或会话存储。

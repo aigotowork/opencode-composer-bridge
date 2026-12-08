@@ -1,110 +1,111 @@
-const marker = "&__oc_composer="
-const pairingPattern = /^([1-9]\d{0,4})\.([a-f0-9]{64})$/
-const maxImageBytes = 512 * 1024
+import { AttachmentPayload, BridgeContract, ComposerError } from "./contract.mjs"
 
-export class ComposerError extends Error {
-  constructor(code) {
-    super(`OpenCode Composer: ${code}`)
-    this.name = "ComposerError"
-    this.code = code
-  }
-}
+export { ComposerError } from "./contract.mjs"
 
-function readPairing() {
-  if (typeof window === "undefined") return
-  const url = new URL(window.location.href)
-  const index = url.hash.lastIndexOf(marker)
-  let value
-  if (index >= 0) {
-    value = url.hash.slice(index + marker.length)
-    const originalHash = url.hash.slice(0, index)
-    url.hash = originalHash === "#" ? "" : originalHash
-    window.history.replaceState(window.history.state, "", url)
+class ImageAttachment {
+  static async encode(input) {
+    if (typeof input === "string") {
+      if (/^https?:\/\//i.test(input)) return this.fromURL(input)
+      return AttachmentPayload.validateBase64(input.replace(/^data:image\/png;base64,/, ""))
+    }
+    if (!(input instanceof Blob) || input.type !== "image/png" || !input.size || input.size > BridgeContract.maxImageBytes) {
+      throw new ComposerError("invalid_payload")
+    }
+    return this.fromBytes(new Uint8Array(await input.arrayBuffer()))
   }
-  const key = `oc-composer:v1:${url.pathname}${url.search}`
-  try {
-    if (index < 0) value = window.sessionStorage.getItem(key)
-    else if (pairingPattern.test(value)) window.sessionStorage.setItem(key, value)
-    else window.sessionStorage.removeItem(key)
-  } catch {
-    // Restricted storage still permits the active document to pair.
+
+  static fromBytes(bytes) {
+    let binary = ""
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    return AttachmentPayload.validateBase64(btoa(binary))
   }
-  const match = pairingPattern.exec(value ?? "")
-  if (!match || Number(match[1]) > 65535) return
-  return { endpoint: `http://127.0.0.1:${match[1]}/v1/composer`, token: match[2] }
+
+  static async fromURL(value) {
+    const url = new URL(value)
+    if (url.username || url.password) throw new ComposerError("invalid_payload")
+    let reader
+    try {
+      const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000) })
+      if (!response.ok || !response.body) throw new ComposerError("image_unreachable")
+      if (Number(response.headers.get("content-length")) > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
+      reader = response.body.getReader()
+      const chunks = []
+      let length = 0
+      while (true) {
+        const { done, value: chunk } = await reader.read()
+        if (done) break
+        length += chunk.length
+        if (length > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
+        chunks.push(chunk)
+      }
+      const bytes = new Uint8Array(length)
+      let offset = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.length
+      }
+      return this.fromBytes(bytes)
+    } catch (error) {
+      if (error instanceof ComposerError) throw error
+      throw new ComposerError("image_unreachable")
+    } finally {
+      await reader?.cancel().catch(() => {})
+    }
+  }
 }
 
 export class ComposerClient {
-  #pairing
-
-  #connection() {
-    if (this.#pairing === undefined && typeof window !== "undefined") {
-      this.#pairing = readPairing() ?? null
-    }
-    return this.#pairing
-  }
-
-  async #request(action, body) {
-    const host = typeof window === "undefined" ? undefined : window.opencodeComposer
-    if (host?.version === 1 && typeof host.request === "function") {
-      let result
+  async #discover() {
+    for (const port of BridgeContract.ports) {
+      const endpoint = `http://127.0.0.1:${port}${BridgeContract.path}`
       try {
-        result = await host.request(action, body)
+        const response = await fetch(`${endpoint}/probe`, {
+          method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+          referrerPolicy: "no-referrer", signal: AbortSignal.timeout(1500),
+        })
+        const result = await response.json()
+        if (response.ok && result.bridge === BridgeContract.name && result.version === BridgeContract.version &&
+          typeof result.available === "boolean") return { endpoint, result }
       } catch {
-        throw new ComposerError(action === "probe" ? "unreachable" : "unconfirmed")
+        // Try only the next declared port; there is no general port scan.
       }
-      if (!result || typeof result !== "object") throw new ComposerError("unconfirmed")
-      if (typeof result.code === "string") throw new ComposerError(result.code)
-      return result
     }
-
-    const target = this.#connection()
-    if (!target) throw new ComposerError("not_paired")
-    let response, result
-    try {
-      response = await fetch(`${target.endpoint}/${action}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${target.token}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        credentials: "omit",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        signal: AbortSignal.timeout(action === "probe" ? 4000 : 16000),
-      })
-      result = await response.json()
-    } catch {
-      throw new ComposerError(action === "probe" ? "unreachable" : "unconfirmed")
-    }
-    if (!response.ok) throw new ComposerError(typeof result?.code === "string" ? result.code : "unconfirmed")
-    return result
+    throw new ComposerError("unreachable")
   }
 
   async probe() {
     try {
-      return await this.#request("probe", {})
-    } catch (error) {
-      return { available: false, reason: error instanceof ComposerError ? error.code : "unreachable" }
+      const { result } = await this.#discover()
+      const { bridge, version, ...state } = result
+      return state
+    } catch {
+      return { available: false, reason: "unreachable" }
     }
   }
 
-  async attach({ comment, source, images = [] } = {}) {
-    if (typeof comment !== "string" || !comment.trim() || comment.length > 2000 || !Array.isArray(images) || images.length > 1) {
-      throw new ComposerError("invalid_payload")
+  async attach(input = {}) {
+    AttachmentPayload.validate(input)
+    const { comment, source, images = [] } = input
+    if (!Array.isArray(images) || images.length > 1) throw new ComposerError("invalid_payload")
+    const image = images.length ? await ImageAttachment.encode(images[0]) : undefined
+    const { endpoint, result: state } = await this.#discover()
+    if (!state.available) throw new ComposerError(state.reason)
+    if (image && !state.capabilities.image) throw new ComposerError("image_unsupported")
+    let response, result
+    try {
+      response = await fetch(`${endpoint}/attach`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ comment, source, image }), credentials: "omit", redirect: "error",
+        cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(16000),
+      })
+      result = await response.json()
+    } catch {
+      throw new ComposerError("unconfirmed")
     }
-    const image = images.length ? await encodeImage(images[0]) : undefined
-    return this.#request("attach", { comment, source, image })
+    if (!response.ok) throw new ComposerError(result?.code ?? "unconfirmed")
+    if (typeof result?.id !== "string" || !Number.isInteger(result.images)) throw new ComposerError("unconfirmed")
+    return result
   }
 }
 
 export const composer = new ComposerClient()
-
-async function encodeImage(image) {
-  if (!(image instanceof Blob) || image.type !== "image/png" || image.size > maxImageBytes || !image.size) {
-    throw new ComposerError("invalid_payload")
-  }
-  const bytes = new Uint8Array(await image.arrayBuffer())
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}

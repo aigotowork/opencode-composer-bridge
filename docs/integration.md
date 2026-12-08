@@ -1,135 +1,72 @@
 # 网页接入指南
 
-[返回 README](../README.md) · [API](api.md) · [排查问题](troubleshooting.md)
+[README](../README.md) · [API](api.md)
 
-## 接入前确认
+## 安装与初始化
 
-你需要控制网页源码，在客户端使用 ESM，并由用户安装本项目的 Desktop 插件。网页 SDK 与 Desktop 接收端是两部分：网页项目安装根包；Desktop 配置指向克隆目录的 `plugin/`。
-
-页面须为 HTTPS 或 loopback HTTP（`localhost`、`127.0.0.1`、`[::1]`）。例如 `http://192.168.1.10:3000` 不在允许范围。远程预览可以使用 HTTPS，但桥接服务始终位于运行 Desktop 的机器；操作网页的浏览器需要能够访问同一台机器的 loopback。
-
-## 1. 安装 SDK
+用户按照 README 将 Desktop 插件加入全局配置，打开可编辑会话。网页项目安装根包：
 
 ```sh
 npm install /absolute/path/opencode-composer-bridge
 ```
 
 ```js
-import { composer, ComposerClient, ComposerError } from "opencode-composer-bridge";
-```
-
-默认实例 `composer` 通常足够；需要独立的连接缓存时可使用 `new ComposerClient()`。两者使用同一当前标签页的配对信息，不是不同会话的选择器。
-
-不使用包管理器时，将 `browser.mjs` 与 `browser.d.mts` 复制到同一目录：
-
-```js
-import { composer } from "./vendor/browser.mjs";
-```
-
-直接在 HTML 中使用时须放在 `<script type="module">` 中。不要通过 `file://` 打开页面。
-
-## 2. 尽早探测连接
-
-```js
+import { composer, ComposerError } from "opencode-composer-bridge";
 const state = await composer.probe();
-if (state.available) {
-  console.log("反馈目标", state.target.label);
-} else {
-  console.log("连接不可用", state.reason);
-}
 ```
 
-在页面启动、客户端路由处理 hash 之前调用 `probe()`。SDK 第一次连接时读取配对 fragment，立即从地址栏移除，然后尝试存入当前标签页的 `sessionStorage`。在同一路径和查询串下刷新可以恢复连接；存储被禁用时仅当前文档有效。
+不使用包管理器时，将 `browser.mjs`、`contract.mjs`、`browser.d.mts` 一起复制到同一目录，通过 `./browser.mjs` 导入。HTML 中使用 `<script type="module">`，使用 HTTP(S) 托管页面。
 
-SPA 注意：配对会附加到已有 fragment 后。不要让路由器先消费它。首次读取失败会在当前实例中缓存未配对状态；应从 Desktop 重新打开页面。路径或查询串改变后刷新可能找不到原先存储的配对。
+无需 URL 参数、fragment、sessionStorage 或特殊启动顺序，SPA 可以照常处理路由。默认实例 `composer` 或 `new ComposerClient()` 都实现同一个 `ComposerPort`，无连接缓存和会话绑定。
 
-## 3. 从 Desktop 配对页面
+## UI 绑定
 
-打开接收反馈的普通会话，然后在 Composer 的 slash 命令入口运行：
+1. 页面加载时 `probe()`，可用时显示 `target.label`。
+2. 点击按钮时调用 `attach()`，等待期间禁用重复提交。
+3. 成功提示“已加入草稿，尚未发送”。
+4. 失败保留评论；`unconfirmed` 时让用户先检查草稿再决定是否重试。
 
-```text
-/composer-open http://localhost:3000/preview
-```
-
-使用系统浏览器则运行：
-
-```text
-/composer-external http://localhost:3000/preview
-```
-
-这两个命令也出现在 Desktop 命令面板中。内置浏览器命令要求宿主 Browser 能力处于 active 状态；不可用时可试系统浏览器入口。
-
-固定预览地址可以在全局 `opencode.jsonc` 中配置，之后命令无需 URL 参数：
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [{
-    "package": "/absolute/path/opencode-composer-bridge/plugin",
-    "options": { "previewURL": "http://localhost:3000/preview" }
-  }]
-}
-```
-
-请使用页面最终落地的 URL，避免跨源跳转。一次配对最多存活 30 分钟；同一 Desktop 窗口重新配对会撤销旧凭证。切换会话或离开再返回后，需要重新打开配对页。
-
-## 4. 附加评论和上下文
+`probe()` 是瞬时状态，`attach()` 自己重新发现服务。用户切换窗口或会话后，新的请求使用新的当前目标。外部浏览器获得焦点不会清除最近激活的 Desktop 窗口。
 
 ```js
-const receipt = await composer.attach({
-  comment: "小屏幕下按钮遮住了说明文字",
-  source: {
-    url: location.href,
-    label: "提交按钮",
-    selector: "#submit",
-    text: "提交",
-  },
-});
-console.log(receipt); // { id: "…", images: 0 }
-```
-
-`source` 全部可选。SDK 不会自己查询 DOM 或推导选择器；传入你实际收集的数据。接收端将上下文作为评论附件的 subject，将评论放入原生卡片。`id` 是一次请求的回执标识，不是会话 ID，也不是可供重试去重的 key。
-
-## 5. 可选 PNG 图片
-
-图片必须由你的应用生成或取得。本项目不提供截图 API。
-
-```js
-// png 是你的截图工具生成的 image/png Blob 或用户选取的 PNG File。
-async function attachScreenshot(png) {
-  const state = await composer.probe();
-  if (!state.available) throw new Error(state.reason);
-  if (!state.capabilities.image) throw new Error("当前 Desktop 不支持图片附件");
-
-  return composer.attach({
-    comment: "这里存在遮挡，见截图",
-    source: { url: location.href, label: "移动端布局" },
-    images: [png],
-  });
+async function addComment() {
+  try {
+    return await composer.attach({
+      comment: "小屏幕下按钮遮住了说明文字",
+      source: { url: location.href, label: "提交按钮", selector: "#submit", text: "提交" },
+    });
+  } catch (error) {
+    if (!(error instanceof ComposerError)) throw error;
+    console.error(error.code);
+  }
 }
 ```
 
-每次最多一张 PNG，文件非空且不超过 512 KiB，宽高各不超过 4096，总像素不超过 8,000,000。不是任意扩展名的文件改 MIME 就可以通过验证；Desktop 还会验证 PNG 头及解码能力。
+SDK 不自动选元素、截图或提供反馈 UI。`source` 由应用收集，作为上下文记录，不会执行其中的 selector。
 
-## 6. 接入你自己的 UI
+## PNG 的四种输入
 
-| 时机或状态 | 建议行为 |
-| --- | --- |
-| 初始化 | 调用 `probe()`；展示目标标签，或说明需从 Desktop 会话打开 |
-| 页面重新获得焦点 | 再次 `probe()` 更新状态，无需轮询端口 |
-| 点击加入 | 禁用重复提交，等待 `attach()` 回执 |
-| 成功 | 提示“已加入草稿，尚未发送” |
-| 明确拒绝 | 保留评论，根据错误码重新配对或修正输入 |
-| `unconfirmed` | 保留评论，提示用户先检查 Desktop 草稿，再决定是否重试 |
+以下是同一个 `images` 字段的四种用法，最多传一个元素：
 
-`probe()` 只代表探测瞬间的状态，不能保证之后的写入成功。评论与图片的组合不是原子事务：图片先写入，评论随后写入，中间失败可能仅留下图片。不要为 `attach()` 设置自动重试。
+| 输入 | 示例 | 处理位置 |
+| --- | --- | --- |
+| PNG Blob/File | `images: [screenshot]` | SDK 读取字节 |
+| 原始 base64 | `images: [base64]` | SDK 验证 PNG |
+| PNG data URL | `images: ["data:image/png;base64,..."]` | SDK 去掉前缀并验证 |
+| 绝对 HTTP(S) URL | `images: ["https://example.com/image.png"]` | SDK 在网页里 fetch 并编码 |
 
-## 浏览器与部署约束
+URL 图片不由 Desktop 下载。读取使用 `credentials: "omit"`，需要 URL 可以匿名访问，且跨源时允许 CORS；CSP `connect-src` 也须允许图片来源。读取超时为 8 秒，错误为 `image_unreachable`。SDK 按流读取，并在超过 512 KiB 时停止。
 
-- 页面 CSP 的 `connect-src` 需要允许桥接地址 `http://127.0.0.1:*`；将其合并到你现有的策略中。不要为了桥接关闭整个 CSP。
-- 系统浏览器可能要求本机网络访问权限。是否允许 HTTPS 页面访问 loopback 由实际浏览器策略决定，尚无所有浏览器通用的端到端兼容保证。
-- 仅给你信任其脚本的页面配对。配对权限授予该页面来源，而非只授予你编写的某个按钮。
-- 不要记录或分享配对 URL，不要将它写入分析事件、issue 或服务端日志。
-- 跨源重定向后凭证不会自动授权新来源。请从 Desktop 使用最终 URL 重新打开。
+所有形式最终转换成同一种 base64 传输负载。非 PNG、无效 PNG 头、尺寸或大小超限返回 `invalid_payload`；Desktop 还会尝试解码图片。当前 Desktop 仅 `2.4.5` 开启图片能力，请先检查 `probe()`。
 
-最小可运行参考是仓库的 [`demo.html`](../demo.html) 与 [`demo-ui.mjs`](../demo-ui.mjs)。演示页通过插件托管使用；普通静态托管下直接打开它不会自动配对。
+评论加图片按图片、评论顺序写入，不是原子事务。网络中断或确认失败可能已经留下图片。不要自动重放提交。
+
+## 浏览器环境
+
+- SDK 依次访问 `http://127.0.0.1:47391`、`:58137`、`:61943`。三个端口使用同一个共享契约定义。
+- 网页与 Desktop 需要运行在同一台机器；远程浏览器的 loopback 指向远程机器。
+- 网页 CSP 的 `connect-src` 需要允许 `http://127.0.0.1:47391 http://127.0.0.1:58137 http://127.0.0.1:61943`，并保留现有策略所需的其他来源。
+- 浏览器可能提示本机网络访问权限，或阻止 HTTPS 到 loopback 的请求。插件支持 CORS 和 Private Network Access 预检，实际是否允许仍取决于浏览器。
+- 无凭证、无 Origin 限制；任何能访问这些端口的网页都可以向当前草稿添加附件。用户仍需要检查并手动发送。
+
+演示页在实际监听端口的 `/demo`。仓库的 [`demo-ui.mjs`](../demo-ui.mjs) 通过 `ComposerPort` 工作；Storybook 注入本地 fixture，生产演示注入 SDK。

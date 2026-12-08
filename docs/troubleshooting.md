@@ -1,47 +1,43 @@
 # 故障排查
 
-[返回 README](../README.md) · [完整错误码](api.md#错误码)
+[README](../README.md) · [错误码](api.md#错误)
 
-## Desktop 里找不到 Composer 命令
+## `unreachable`
 
-1. 确认使用 OpenCode **Desktop**，参考兼容版本为 **2.4.5**。
-2. 在克隆目录执行 `npm run build`，确认 `plugin/gui-experimental.cjs` 存在。
-3. 全局 `~/.config/opencode/opencode.json(c)` 的 `plugins` 应指向 **`plugin/` 的绝对路径**。项目根目录导出的是网页 SDK。
-4. 等待配置自动重载，或运行 `/reload`，再在命令面板搜索“Composer”。
+确认 Desktop 正在运行，并在全局 `opencode.json(c)` 中加载克隆目录的 `plugin/` 子目录。修改源码后运行 `npm run build`。配置会自动重载，必要时使用宿主 `/reload`。
 
-修改配置时保留其他插件和选项。旧版本若注册了 `composer-page-sdk/plugin`，将其替换为新的路径，避免同时加载两套插件。
+服务按 `47391`、`58137`、`61943` 顺序监听首个可用端口。可依次打开 `http://127.0.0.1:<端口>/demo` 检查服务；三个端口都被占用时，Desktop 日志会报告启动失败。
 
-## 网页显示 `not_paired`
+网页控制台如有网络策略错误，检查：
 
-直接访问 URL、直接打开 Storybook、安装 SDK 后刷新一个旧标签页，都不会创建授权。从接收反馈的 Desktop 普通会话运行 `/composer-open URL` 或 `/composer-external URL`，使用命令打开的标签页。
+- CSP `connect-src` 是否允许三个 loopback 地址。
+- 浏览器是否需要授予本机网络访问权限。
+- 浏览器和 Desktop 是否在同一机器。
 
-如果路由器抢先改写了 hash，在页面启动时提前调用 `probe()`。路径或查询串改变后刷新、复制地址到新标签页，也可能没有原来的 sessionStorage 配对信息。
+不需要运行打开网页命令、传递 URL 信息或保存凭证。正常打开已接入 SDK 的页面即可。
 
-## `session_changed` 或 `expired`
+## 目标不符合预期
 
-在目标会话重新运行打开页面命令。切走再返回不保留同一次会话访问；每个 Desktop 窗口只保留一份配对，新配对会撤销旧凭证，且凭证最长 30 分钟。插件重载也会丢失内存中的配对。
+先激活你要接收反馈的 Desktop 窗口，打开目标会话，再回网页提交。目标按每次请求选择；外部浏览器处于前台时保留最近激活的 Desktop 窗口。多个 Desktop 进程同时启动时，SDK 使用端口顺序中的第一个有效服务。
 
-## `unreachable`，或附加时 `unconfirmed`
+`probe()` 的 `target.label` 是查询时的会话标题，不是绑定或路由标识。
 
-先检查 Desktop 是否仍在运行、是否处于原窗口和目标会话。再查看网页控制台的 CSP、CORS 或本机网络权限错误：
+## `composer_unavailable` / `session_changed`
 
-- `connect-src` 应允许 `http://127.0.0.1:*`。
-- 接受浏览器对本机网络访问的授权提示（如果出现）。
-- 使用 HTTPS 或 loopback HTTP 预览，避免跨源重定向。
-- 浏览器与 Desktop 应在同一台机器；远程浏览器里的 `127.0.0.1` 指向远程机器。
+打开可编辑的普通会话，确保有唯一、可见的 Composer。`session_changed` 表示一次写入过程中当前会话改变；先查看草稿，再提交。
 
-可先用无 URL 参数的命令打开插件内置演示页，区分 Desktop 接收端问题和独立预览页的策略问题。内置演示成功不代表任意 HTTPS 页面已兼容。
+## 图片问题
 
-**`unconfirmed` 不代表没有写入。** 先查看草稿里是否已有图片或评论，再决定重试。不要刷新后自动重放提交。
+- `image_unsupported`：检查 `probe().capabilities.image`；当前仅 Desktop 2.4.5 开放图片能力。
+- `image_unreachable`：URL 图片需可匿名读取并允许网页 CORS；检查 HTTP 状态、地址、CSP 和 8 秒读取超时。
+- `invalid_payload`：确保是真实 PNG，最多 512 KiB、宽高各最多 4096、总像素最多 800 万。base64 应为标准带 padding 的编码，data URL 前缀应为 `data:image/png;base64,`。
 
-## 评论可用，图片不可用
+URL 的文件扩展名和响应 MIME 不代替实际 PNG 字节检查。Blob/File 输入则同时要求 MIME 为 `image/png`。
 
-检查 `state.capabilities.image`。接收端仅对版本字符串为 `2.4.5` 的 Desktop 开启图片。即使能力存在，图片还需要是有效 PNG，非空、不超过 512 KiB，宽高不超过 4096，总像素不超过 800 万。JPEG/WebP 需要由接入方先转换并压缩。
+## `unconfirmed`
 
-## `composer_unavailable`
-
-打开普通会话，确保正在显示且可编辑的 Composer 唯一可见。历史预览、只读界面和子会话不属于当前支持的配对入口。
+先查看 Desktop 草稿是否已有图片或评论。图片先写入、评论随后写入，可能部分完成；不要直接自动重试。SDK 在写入网络失败或确认超时后也会返回此错误。
 
 ## 提交 issue
 
-提供项目版本、Desktop 版本、操作系统、浏览器版本、内置/系统浏览器入口、预览 URL 的协议和是否跨源、错误码及最小步骤。删除 URL 凭证、Authorization、会话内容和私有页面数据后再提交。请注明使用内置演示页是否能复现。
+提供项目版本、Desktop 版本、操作系统、浏览器版本、内置/外部浏览器入口、错误码，以及内置演示页是否复现。去掉私有页面内容后提供最小复现步骤。
