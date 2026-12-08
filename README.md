@@ -18,6 +18,14 @@ OpenCode Desktop 当前的原生反馈接口支持文字评论，但没有直接
 
 项目提供网页 SDK 和 Desktop GUI 插件。截图、元素选择和标注 UI 由接入方提供；Bridge 负责将反馈传到 Composer，不自动发送消息。
 
+## 使用本工具的项目
+
+### [Storyfeedback for Storybook](https://github.com/aigotowork/storyfeedback)
+
+Storyfeedback 将 Storybook 中的组件状态组织成可平移、缩放的视觉评审画布，支持在渲染元素上标注评论，并附加截图和文档，方便人与编码 Agent 围绕同一份反馈协作。
+
+通过 OpenCode Composer Bridge，用户可以在 Storyfeedback 中点击图标，将讨论串、单条消息或附件加入当前 OpenCode 草稿，把评审意见和视觉证据交给 AI。内容加入后由用户检查并发送，无需手动复制评论和上传图片。
+
 ## 安装 Desktop 插件
 
 需要 Git、Node.js 24+ 和 OpenCode Desktop：
