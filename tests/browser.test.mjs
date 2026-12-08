@@ -39,13 +39,10 @@ test("an available bridge with no current draft does not fall through to another
   assert.equal(requests, 1)
 })
 
-test("Blob, raw base64, data URL and HTTP URL share one image payload", async (context) => {
+test("SDK encodes local image data and passes URLs unchanged without downloading", async (context) => {
   const payloads = []
   context.mock.method(globalThis, "fetch", async (url, options) => {
-    if (String(url) === "https://example.com/image.png") {
-      assert.equal(options.credentials, "omit")
-      return new Response(Buffer.from(png, "base64"))
-    }
+    assert.ok(url.startsWith("http://127.0.0.1:"), "SDK must only contact the local bridge")
     if (url.endsWith("/probe")) return json(state)
     assert.deepEqual(options.headers, { "content-type": "application/json" })
     payloads.push(JSON.parse(options.body))
@@ -55,7 +52,10 @@ test("Blob, raw base64, data URL and HTTP URL share one image payload", async (c
   for (const image of [new Blob([Buffer.from(png, "base64")], { type: "image/png" }), png, `data:image/png;base64,${png}`, "https://example.com/image.png"]) {
     assert.deepEqual(await client.attach({ comment: "feedback", images: [image] }), { id: "receipt", images: 1 })
   }
-  assert.deepEqual(payloads, Array.from({ length: 4 }, () => ({ comment: "feedback", image: png })))
+  assert.deepEqual(payloads, [
+    ...Array.from({ length: 3 }, () => ({ comment: "feedback", image: { type: "base64", data: png } })),
+    { comment: "feedback", image: { type: "url", url: "https://example.com/image.png" } },
+  ])
 })
 
 test("invalid input fails before discovery", async (context) => {
@@ -72,12 +72,9 @@ test("invalid input fails before discovery", async (context) => {
   for (const input of invalid) await assert.rejects(client.attach(input), (error) => error instanceof ComposerError && error.code === "invalid_payload")
 })
 
-test("URL errors and oversized streamed images are explicit", async (context) => {
-  context.mock.method(globalThis, "fetch", async () => { throw new Error("CORS") })
-  const client = new ComposerClient()
-  await assert.rejects(client.attach({ comment: "ok", images: ["https://example.com/image.png"] }), { code: "image_unreachable" })
-  context.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array(524289)))
-  await assert.rejects(client.attach({ comment: "ok", images: ["https://example.com/image.png"] }), { code: "invalid_payload" })
+test("Desktop download errors are returned through the SDK", async (context) => {
+  context.mock.method(globalThis, "fetch", async (url) => url.endsWith("/probe") ? json(state) : json({ code: "image_unreachable" }, 422))
+  await assert.rejects(new ComposerClient().attach({ comment: "ok", images: ["https://example.com/image.png"] }), { code: "image_unreachable" })
 })
 
 test("each attach discovers afresh and never replays an uncertain write", async (context) => {

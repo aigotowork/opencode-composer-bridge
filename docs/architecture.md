@@ -10,7 +10,8 @@
 | `AttachmentPayload` | 评论、来源上下文和 PNG 传输值的边界验证；浏览器与 Desktop 复用 |
 | `ComposerPort` | UI 依赖的 `probe()` / `attach()` 契约 |
 | `ComposerClient` | 实现网页端口、顺序发现本机接收端、提交一次附件 |
-| `ImageAttachment` | Blob、base64、data URL、HTTP(S) URL 归一化为 PNG base64 |
+| `ImageAttachment` | 将本地图片转换为 base64 来源，URL 原样作为 URL 来源提交 |
+| `DesktopImage` | 主进程解析图片来源，下载 URL 并校验 PNG，再提供草稿所需数据 |
 | `ComposerBridgeServer` | 主进程 HTTP 监听、负载校验、请求生命周期、定向 IPC 与回执 |
 | `DesktopTarget` | 当前/最近激活的 Desktop 窗口，跟随打开、关闭和 focus 事件 |
 | `DraftComposer` | GUI 窗口中的当前草稿、会话一致性、原生 note 与图片写入确认 |
@@ -27,8 +28,9 @@ sequenceDiagram
     Main->>Target: 当前或最近激活窗口
     Main->>Draft: 定向 IPC probe
     Draft-->>Page: 经主进程返回当前能力
-    Page->>Page: 归一化图片，重新发现服务
+    Page->>Page: 构造图片来源，重新发现服务
     Page->>Main: attach（无凭证）
+    Main->>Main: 下载 URL 图片，校验并转换为 PNG 数据
     Main->>Draft: 对请求接收时的窗口定向写入
     Draft->>Draft: 快照当前会话，写附件，观察确认
     Draft-->>Page: 经主进程返回回执
@@ -56,6 +58,6 @@ sequenceDiagram
 
 HTTP 服务运行在 Desktop 主进程，监听本机 IPv4 loopback，独立于 OpenCode 后台服务端口。不需要额外进程，也不向局域网监听。
 
-服务无认证、无 Origin 限制；能访问 loopback 的网页可以添加附件。服务没有草稿读取、会话枚举、消息发送、文件读取或命令执行接口。图片 URL 在网页侧读取，Desktop 只接收归一化 PNG 数据。
+服务无认证、无 Origin 限制；能访问 loopback 的网页可以添加附件。服务没有草稿读取、会话枚举、消息发送、文件读取或命令执行接口。图片 URL 由 Desktop 主进程读取；下载具有 8 秒超时与大小限制，插件卸载或请求结束会取消未完成下载。
 
 内置浏览器与外部浏览器没有协议分支，不使用页面全局对象注入，也没有 URL 配对、凭证或会话存储。

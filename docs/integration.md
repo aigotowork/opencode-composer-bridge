@@ -53,11 +53,11 @@ SDK 不自动选元素、截图或提供反馈 UI。`source` 由应用收集，�
 | PNG Blob/File | `images: [screenshot]` | SDK 读取字节 |
 | 原始 base64 | `images: [base64]` | SDK 验证 PNG |
 | PNG data URL | `images: ["data:image/png;base64,..."]` | SDK 去掉前缀并验证 |
-| 绝对 HTTP(S) URL | `images: ["https://example.com/image.png"]` | SDK 在网页里 fetch 并编码 |
+| 绝对 HTTP(S) URL | `images: ["https://example.com/image.png"]` | 原样传给 Desktop，由接收端下载 |
 
-URL 图片不由 Desktop 下载。读取使用 `credentials: "omit"`，需要 URL 可以匿名访问，且跨源时允许 CORS；CSP `connect-src` 也须允许图片来源。读取超时为 8 秒，错误为 `image_unreachable`。SDK 按流读取，并在超过 512 KiB 时停止。
+URL 图片由 Desktop 主进程下载，无需图片服务器配置浏览器 CORS，也不需要网页 CSP 允许图片下载来源。URL 应可公开访问或带有效签名；Desktop 不继承网页的登录 Cookie。下载超时为 8 秒，失败返回 `image_unreachable`，超过 512 KiB 停止读取。
 
-所有形式最终转换成同一种 base64 传输负载。非 PNG、无效 PNG 头、尺寸或大小超限返回 `invalid_payload`；Desktop 还会尝试解码图片。当前 Desktop 仅 `2.4.5` 开启图片能力，请先检查 `probe()`。
+HTTP 传输区分 URL 和 base64 两种图片来源；Desktop 将它们解析为 PNG 数据后交给草稿。非 PNG、无效 PNG 头、尺寸或大小超限返回 `invalid_payload`；Desktop 还会尝试解码图片。当前 Desktop 仅 `2.4.5` 开启图片能力，请先检查 `probe()`。
 
 评论加图片按图片、评论顺序写入，不是原子事务。网络中断或确认失败可能已经留下图片。不要自动重放提交。
 

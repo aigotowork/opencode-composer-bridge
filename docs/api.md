@@ -56,7 +56,7 @@ interface Receipt { id: string; images: number }
 
 字符串长度按 JS `.length`。PNG 大小为 1–524288 字节，宽高 1–4096，总像素 ≤ 8,000,000。PNG Blob/File 的 MIME 必须为 `image/png`；字符串输入按实际字节验证。
 
-图片在网页侧归一化后，重新发现接收端，再执行一次写入。写入超时为 16 秒。不自动重试，不提供幂等去重；`id` 是请求回执，不是会话 ID。
+Blob/base64/data URL 在网页侧转换成 base64 图片来源，HTTP(S) URL 直接作为 URL 图片来源提交。Desktop 下载 URL（最多 8 秒），校验后向草稿写入。SDK 写入请求超时为 26 秒。不自动重试，不提供幂等去重；`id` 是请求回执，不是会话 ID。
 
 ## 错误
 
@@ -70,7 +70,7 @@ interface Receipt { id: string; images: number }
 | `busy` | 当前窗口已有同类请求；等待完成 |
 | `invalid_payload` | 评论、上下文或 PNG 不符合契约 |
 | `image_unsupported` | 当前 Desktop 未提供 PNG 附件能力 |
-| `image_unreachable` | 图片 URL 读取失败、CORS 拒绝或超时 |
+| `image_unreachable` | Desktop 下载图片失败、HTTP 错误或超时 |
 | `unconfirmed` | 请求发出后的结果未知，或附件未得到确认；先检查草稿 |
 
 ## HTTP
@@ -80,9 +80,11 @@ interface Receipt { id: string; images: number }
 | 请求 | 输入 | 输出 |
 | --- | --- | --- |
 | `POST /v1/composer/probe` | 空请求体 | Probe，加 `bridge: "opencode-composer-bridge"`、`version: 1` |
-| `POST /v1/composer/attach` | `{ comment, source?, image?: "PNG base64" }` | Receipt；失败为 `{ code }` |
+| `POST /v1/composer/attach` | `{ comment, source?, image?: ImageSource }` | Receipt；失败为 `{ code }` |
 | `GET /demo` | 无 | 演示页 |
 | `GET /browser.mjs`、`GET /contract.mjs` | 无 | 演示页的 SDK 模块 |
+
+`ImageSource` 为 `{ type: "base64", data: "PNG base64" }` 或 `{ type: "url", url: "https://…" }`。URL 最长 8192 字符，仅 HTTP(S)，无用户名密码；允许签名 URL。Desktop 下载不携带网页 Cookie，不受浏览器 CORS 约束。
 
 无 Authorization、token 或 Origin 绑定；CORS 为 `*`，不携带 cookies。写入请求最大 720000 字节。IPC 按请求接收时选定的 Desktop 窗口定向发送；网页不能传会话 ID 或窗口 ID。
 

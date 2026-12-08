@@ -25,7 +25,7 @@ class DesktopFixture {
     this.definition = {}
     const sandbox = {
       module: { exports: {} }, console, Buffer, URL, atob, btoa, Uint8Array, DataView,
-      setTimeout, clearTimeout, AbortSignal,
+      setTimeout, clearTimeout, AbortSignal, AbortController, fetch,
       require: (name) => {
         if (name === "node:crypto") return { randomUUID }
         if (name === "node:http") return http
@@ -141,6 +141,40 @@ test("all three occupied ports fail cleanly without a fourth port", async (conte
   await assert.rejects(fixture.start(), /ports are unavailable/)
   assert.equal(fixture.events.listenerCount("open"), 0)
   assert.equal(fixture.windows[0].listenerCount("focus"), 0)
+})
+
+test("Desktop downloads URL images without CORS and rejects failures before IPC", async (context) => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+  let downloads = 0
+  const images = http.createServer((request, response) => {
+    downloads++
+    if (request.url === "/missing") { response.writeHead(404).end(); return }
+    if (request.url === "/large") { response.end(Buffer.alloc(524289)); return }
+    if (request.url === "/invalid") { response.end("not PNG"); return }
+    if (request.url === "/redirect") { response.writeHead(302, { location: "/image" }).end(); return }
+    // Deliberately no Access-Control-Allow-Origin: the download runs in Desktop.
+    response.end(Buffer.from(png, "base64"))
+  })
+  await new Promise((resolve) => images.listen(0, "127.0.0.1", resolve))
+  context.after(() => { images.closeAllConnections(); images.close() })
+  const fixture = new DesktopFixture()
+  await fixture.start()
+  context.after(() => fixture.stop())
+  const origin = `http://127.0.0.1:${images.address().port}`
+  for (const path of ["/image", "/redirect"]) {
+    const response = await fixture.request("attach", { comment: "cloud image", image: { type: "url", url: origin + path } })
+    assert.equal(response.status, 200)
+    assert.equal(fixture.sent.at(-1).payload.note.image, png)
+  }
+  const sent = fixture.sent.length
+  for (const [path, code] of [["/missing", "image_unreachable"], ["/large", "invalid_payload"], ["/invalid", "invalid_payload"]]) {
+    const response = await fixture.request("attach", { comment: "cloud image", image: { type: "url", url: origin + path } })
+    assert.equal((await response.json()).code, code)
+  }
+  assert.equal(fixture.sent.length, sent)
+  const local = await fixture.request("attach", { comment: "local image", image: { type: "base64", data: png } })
+  assert.equal(local.status, 200)
+  assert.equal(downloads, 6)
 })
 
 test("GUI adapter uses the native note contract without sending a message", async () => {

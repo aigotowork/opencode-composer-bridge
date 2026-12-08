@@ -13,7 +13,11 @@ const Source = Schema.Struct({
   selector: Schema.optional(Schema.String), text: Schema.optional(Schema.String),
 })
 const Note = Schema.Struct({ comment: Schema.String, source: Schema.optional(Source), image: Schema.optional(Schema.String) })
-const decodeNote = Schema.decodeUnknownSync(Note)
+const Image = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("base64"), data: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("url"), url: Schema.String }),
+])
+const decodeAttachment = Schema.decodeUnknownSync(Schema.Struct({ comment: Schema.String, source: Schema.optional(Source), image: Schema.optional(Image) }))
 const Bridge = Ipc.define({
   id: "opencode-composer-bridge-desktop.composer",
   methods: {
@@ -142,11 +146,41 @@ class DesktopTarget {
   }
 }
 
+class DesktopImage {
+  async resolve(image, signal) {
+    if (image === undefined) return
+    if (image.type === "base64") return image.data
+    let reader
+    try {
+      const response = await fetch(image.url, { credentials: "omit", signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
+      if (!response.ok || !response.body) throw new ComposerError("image_unreachable")
+      if (Number(response.headers.get("content-length")) > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
+      reader = response.body.getReader()
+      const chunks = []
+      let length = 0
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        length += value.length
+        if (length > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
+        chunks.push(value)
+      }
+      return AttachmentPayload.validateBase64(Buffer.concat(chunks).toString("base64"))
+    } catch (error) {
+      if (error instanceof ComposerError) throw error
+      throw new ComposerError("image_unreachable")
+    } finally {
+      await reader?.cancel().catch(() => {})
+    }
+  }
+}
+
 class ComposerBridgeServer {
   constructor(ctx) {
     this.ctx = ctx
     this.target = new DesktopTarget(ctx.windows)
     this.pending = new Map()
+    this.images = new DesktopImage()
     this.provider = ctx.provide(Bridge, { acknowledge: (result, caller) => this.acknowledge(result, caller) })
     this.server = http.createServer((request, response) => {
       void this.handle(request, response).catch((error) => this.reply(response, 500, { code: error.code ?? "unconfirmed" }))
@@ -187,9 +221,9 @@ class ComposerBridgeServer {
           if (length > 720000) throw new ComposerError("invalid_payload")
           chunks.push(chunk)
         }
-        note = decodeNote(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+        note = decodeAttachment(JSON.parse(Buffer.concat(chunks).toString("utf8")))
         AttachmentPayload.validate(note)
-        if (note.image !== undefined) AttachmentPayload.validateBase64(note.image)
+        if (note.image !== undefined) AttachmentPayload.validateImage(note.image)
       } catch { return this.reply(response, 400, { code: "invalid_payload" }) }
     }
     let window
@@ -200,13 +234,22 @@ class ComposerBridgeServer {
       return this.reply(response, 409, { code: "busy" })
     }
     const requestID = randomUUID()
+    const controller = new AbortController()
     const finish = (status, body) => {
+      controller.abort()
       clearTimeout(timeout)
       this.pending.delete(requestID)
       this.reply(response, status, body)
     }
-    const timeout = setTimeout(() => finish(504, { code: action === "probe" ? "unreachable" : "unconfirmed" }), action === "probe" ? 1000 : 14000)
+    const timeout = setTimeout(() => finish(504, { code: action === "probe" ? "unreachable" : "unconfirmed" }), action === "probe" ? 1000 : 24000)
     this.pending.set(requestID, { action, window, finish })
+    try {
+      if (note) note = { ...note, image: await this.images.resolve(note.image, controller.signal) }
+    } catch (error) {
+      if (this.pending.has(requestID)) finish(error.code === "invalid_payload" ? 400 : 422, { code: error.code ?? "image_unreachable" })
+      return
+    }
+    if (!this.pending.has(requestID)) return
     try { this.provider.emit(action, { requestID, ...(note && { note }) }, window) } catch {
       finish(503, { code: action === "probe" ? "unreachable" : "unconfirmed" })
     }

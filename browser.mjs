@@ -5,8 +5,12 @@ export { ComposerError } from "./contract.mjs"
 class ImageAttachment {
   static async encode(input) {
     if (typeof input === "string") {
-      if (/^https?:\/\//i.test(input)) return this.fromURL(input)
-      return AttachmentPayload.validateBase64(input.replace(/^data:image\/png;base64,/, ""))
+      if (/^https?:\/\//i.test(input)) {
+        const image = { type: "url", url: input }
+        AttachmentPayload.validateImage(image)
+        return image
+      }
+      return { type: "base64", data: AttachmentPayload.validateBase64(input.replace(/^data:image\/png;base64,/, "")) }
     }
     if (!(input instanceof Blob) || input.type !== "image/png" || !input.size || input.size > BridgeContract.maxImageBytes) {
       throw new ComposerError("invalid_payload")
@@ -17,40 +21,7 @@ class ImageAttachment {
   static fromBytes(bytes) {
     let binary = ""
     for (const byte of bytes) binary += String.fromCharCode(byte)
-    return AttachmentPayload.validateBase64(btoa(binary))
-  }
-
-  static async fromURL(value) {
-    const url = new URL(value)
-    if (url.username || url.password) throw new ComposerError("invalid_payload")
-    let reader
-    try {
-      const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000) })
-      if (!response.ok || !response.body) throw new ComposerError("image_unreachable")
-      if (Number(response.headers.get("content-length")) > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
-      reader = response.body.getReader()
-      const chunks = []
-      let length = 0
-      while (true) {
-        const { done, value: chunk } = await reader.read()
-        if (done) break
-        length += chunk.length
-        if (length > BridgeContract.maxImageBytes) throw new ComposerError("invalid_payload")
-        chunks.push(chunk)
-      }
-      const bytes = new Uint8Array(length)
-      let offset = 0
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset)
-        offset += chunk.length
-      }
-      return this.fromBytes(bytes)
-    } catch (error) {
-      if (error instanceof ComposerError) throw error
-      throw new ComposerError("image_unreachable")
-    } finally {
-      await reader?.cancel().catch(() => {})
-    }
+    return { type: "base64", data: AttachmentPayload.validateBase64(btoa(binary)) }
   }
 }
 
@@ -96,7 +67,7 @@ export class ComposerClient {
       response = await fetch(`${endpoint}/attach`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ comment, source, image }), credentials: "omit", redirect: "error",
-        cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(16000),
+        cache: "no-store", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(26000),
       })
       result = await response.json()
     } catch {

@@ -16,6 +16,17 @@ export class ComposerError extends Error {
 }
 
 export class AttachmentPayload {
+  static validateImage(image) {
+    if (!image || typeof image !== "object") throw new ComposerError("invalid_payload")
+    if (image.type === "base64") {
+      this.validateBase64(image.data)
+      return
+    }
+    if (image.type !== "url" || typeof image.url !== "string" || image.url.length > 8192) throw new ComposerError("invalid_payload")
+    const url = URL.canParse(image.url) && new URL(image.url)
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new ComposerError("invalid_payload")
+  }
+
   static validate(input = {}) {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new ComposerError("invalid_payload")
     const { comment, source } = input

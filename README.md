@@ -1,37 +1,24 @@
 # OpenCode Composer Bridge
 
-网页直接探测本机 OpenCode Desktop，将评论、元素上下文和 PNG 图片加入 **当前 Composer 草稿**。用户检查后自行发送。
+将网页中的**标注评论、元素上下文和图片**加入 OpenCode Desktop 的 Composer 草稿，供用户检查后发送给 AI。
 
 [MIT](LICENSE) · [接入指南](docs/integration.md) · [API](docs/api.md) · [故障排查](docs/troubleshooting.md)
 
-## 解决什么问题
+## 为什么需要这个项目
 
-在网页里检查页面、标注元素或验收功能时，把“这个按钮点击后应显示保存中状态”连同页面地址、选中文本和截图直接加入 OpenCode 草稿，减少复制粘贴和手动上传。
+OpenCode Desktop 当前的原生反馈接口支持文字评论，但没有直接附加反馈图片的接口。本项目通过 Desktop Bridge 补上图片传输能力，让网页标注工具可以把评论和图片一起放进 Composer。
 
-| 使用场景 | 你需要接入什么 |
-| --- | --- |
-| 本地开发预览 | 在“加入 OpenCode”按钮里调用 SDK |
-| 页面标注、设计评审 | 将标注映射成评论、元素上下文和截图 |
-| 测试、验收面板 | 将观察结果加入草稿，交给用户统一检查 |
+图片对 UI 反馈很重要。布局错位、元素遮挡、颜色差异、间距和交互后的视觉状态，仅靠文字往往难以准确描述。将截图或选中的图片与评论一起交给具备识图能力的 AI，可以帮助它更好地理解实际界面，减少反复解释。
 
-项目包含无运行时依赖的网页 SDK，以及 Desktop GUI 插件。不需要打开页面命令、配对链接、凭证、API Key、MCP 或浏览器扩展。截图和标注 UI 由你的应用提供。
+## 适用场景
 
-## 工作方式
+- **开发预览**：选中页面元素，将修改要求和截图加入开发会话。
+- **标注与设计评审**：传递标注评论、元素位置和视觉上下文。
+- **测试验收**：把观察结果和问题图片加入草稿，统一检查后交给 AI。
 
-```text
-任意已接入 SDK 的网页（内置或外部浏览器）
-  → 顺序探测 127.0.0.1 的 47391、58137、61943
-  → Desktop 插件的本机 HTTP 接收端
-  → 最近激活的 Desktop 窗口 → 当前会话的 Composer 草稿
-```
+项目提供网页 SDK 和 Desktop GUI 插件。截图、元素选择和标注 UI 由接入方提供；Bridge 负责将反馈传到 Composer，不自动发送消息。
 
-插件启动时按相同顺序尝试端口，监听第一个可用端口。SDK 仅探测这三个固定端口，不扫描其他端口、不保存连接、不读写 URL 或浏览器存储。每次附加前重新发现服务。
-
-多窗口时，目标是最近激活的 Desktop 窗口；切换到外部浏览器后仍使用该窗口。没有激活记录时使用窗口列表中的第一个窗口。切换 Desktop 会话后，下次附加使用新的当前会话。仅在一次写入进行中检查会话是否改变。
-
-## 快速试用
-
-### 1. 获取插件
+## 安装 Desktop 插件
 
 需要 Git、Node.js 24+ 和 OpenCode Desktop：
 
@@ -41,11 +28,7 @@ cd opencode-composer-bridge
 npm run build
 ```
 
-构建只用 Node.js 标准库，不需要先安装开发依赖。
-
-### 2. 加载插件
-
-在全局 `~/.config/opencode/opencode.json` 或 `opencode.jsonc` 中，将 **`plugin/` 子目录的绝对路径**加入 `plugins`，保留其他配置：
+构建无需安装开发依赖。将 `plugin/` 子目录的绝对路径加入全局 `~/.config/opencode/opencode.json(c)`，保留其他配置：
 
 ```jsonc
 {
@@ -54,90 +37,61 @@ npm run build
 }
 ```
 
-配置自动重载，必要时运行 OpenCode 的 `/reload`。根目录是网页 SDK 包，Desktop 加载目录是 `plugin/`。
+配置自动重载，必要时运行 OpenCode 的 `/reload`。在 Desktop 打开可编辑会话，即可使用。
 
-### 3. 打开会话和网页
+## 网页接入
 
-在 Desktop 打开一个可编辑会话。正常访问你的网页即可，不需要通过插件命令打开。
-
-试用仓库演示页时，直接在浏览器访问 `http://127.0.0.1:47391/demo`；若第一个端口被占用，依次尝试 `58137`、`61943`。选择元素、填写评论，点击“加入 Composer”，回到 Desktop 检查草稿。消息不会自动发送。
-
-## 在网页中接入
-
-在网页应用目录安装本地源码包（当前未发布 npm registry）：
+在网页应用目录安装 SDK（当前通过源码分发，未发布 npm registry）：
 
 ```sh
 npm install /absolute/path/opencode-composer-bridge
 ```
 
 ```js
-import { composer, ComposerError } from "opencode-composer-bridge";
+import { composer } from "opencode-composer-bridge";
 
 const state = await composer.probe();
-console.log(state.available ? state.target.label : state.reason);
-
-// 在你的按钮点击处理器中调用。
-async function addFeedback() {
-  try {
-    const receipt = await composer.attach({
-      comment: "点击后显示保存中状态",
-      source: { url: location.href, label: "保存设置", selector: "#save-settings" },
-    });
-    console.log("已加入草稿，尚未发送", receipt.id);
-  } catch (error) {
-    if (!(error instanceof ComposerError)) throw error;
-    console.error(error.code);
-  }
+if (state.available) {
+  await composer.attach({
+    comment: "按钮遮住了下方说明，见截图",
+    source: { url: location.href, label: "保存按钮", selector: "#save" },
+    images: ["https://example.com/screenshot.png"],
+  });
 }
 ```
 
-### 图片输入
+`images` 最多一张 PNG，接受 **Blob/File、原始 base64、PNG data URL 或 HTTP(S) URL**。URL 原样交给 Desktop，由接收端下载、校验并附加，不需要图片服务器配置浏览器 CORS。需要登录 Cookie 的图片可由应用提供 Blob 或 base64。
 
-`images` 最多一张 PNG，接受以下任一种：
+完整错误处理、输入限制与 UI 绑定见[接入指南](docs/integration.md)。
 
-```js
-// 你的截图工具生成的 Blob 或用户选择的 File
-await composer.attach({ comment: "布局遮挡", images: [pngBlob] });
+## 如何连接
 
-// 原始 base64 或完整 data URL
-await composer.attach({ comment: "布局遮挡", images: [pngBase64] });
-await composer.attach({ comment: "布局遮挡", images: ["data:image/png;base64,..."] });
+内置和外部浏览器都正常打开网页，无需打开命令、配对、凭证或浏览器扩展。SDK 依次探测本机三个固定端口：
 
-// HTTP(S) URL：SDK 在网页侧读取，再编码给 Desktop
-await composer.attach({ comment: "布局遮挡", images: ["https://example.com/screenshot.png"] });
+```text
+网页 → 127.0.0.1:47391 / 58137 / 61943
+     → Desktop 插件 → 最近激活窗口的当前 Composer 草稿
 ```
 
-示例中的 `pngBlob`、`pngBase64` 由应用提供。URL 图片需要允许网页跨源读取。所有形式使用相同限制：非空 PNG、最多 512 KiB、宽高各不超过 4096、总像素不超过 8,000,000。请先检查 `state.capabilities.image`。
+插件监听第一个可用端口。试用演示页可直接访问实际监听端口的 `/demo`，例如 `http://127.0.0.1:47391/demo`。
 
-## 运行边界
+## 支持范围
 
-- 插件在 Desktop 主进程内启动独立 loopback HTTP 监听，不占用 OpenCode 后台服务的路由，不启动额外服务进程。
-- 接收端无身份校验，允许任意网页来源调用；网页能访问本机端口时即可附加到当前草稿。只附加、不读取草稿、不发送消息。
-- 评论使用 OpenCode 原生 note 附件接口。确认依赖可见附件 DOM；图片使用 Desktop 2.4.5 编辑器粘贴入口，目前仅该版本开放图片能力。GUI API 是实验性的。
-- 内置浏览器与外部浏览器使用同一 HTTP 发现方式。CSP 与本机网络权限仍由浏览器管理；详见[接入指南](docs/integration.md)。
-- HTTP 写入后超时会返回 `unconfirmed`，可能已经部分或全部写入；先检查草稿，避免自动重试产生重复附件。
+- 仅附加到当前可编辑草稿，不读取草稿、不自动发送。
+- 接收端无认证，允许能访问本机端口的网页添加附件；用户发送前自行检查。
+- 当前图片写入使用 Desktop **2.4.5** 的编辑器入口，仅该版本开放图片能力。调用前检查 `probe()` 返回的 `capabilities.image`。
+- 网页访问本机 Bridge 仍可能受浏览器本机网络权限和页面 CSP 约束；云端图片由 Desktop 下载，不受网页 CORS 限制。
 
 ## 文档与开发
 
-| 文档 | 内容 |
-| --- | --- |
-| [接入指南](docs/integration.md) | 安装、UI 绑定、图片形式、浏览器环境 |
-| [API](docs/api.md) | 类型、限制、返回值、错误码、HTTP 协议 |
-| [架构](docs/architecture.md) | 对象职责、契约、端口和窗口目标 |
-| [故障排查](docs/troubleshooting.md) | 服务不可达、图片失败、Composer 不可用 |
-| [贡献指南](CONTRIBUTING.md) | 源码入口和验证命令 |
-| [发布流程](docs/releasing.md) | 构建、分发和验收范围 |
-| [更新记录](CHANGELOG.md) | 版本变化 |
+[API](docs/api.md) · [架构](docs/architecture.md) · [故障排查](docs/troubleshooting.md) · [贡献指南](CONTRIBUTING.md) · [发布流程](docs/releasing.md) · [更新记录](CHANGELOG.md)
 
 ```sh
 npm ci
-npm test
 npm run build
+npm test
 npm run storybook
 # http://localhost:6014
-npm run build-storybook
-npx playwright install chromium
-npx storybook tools test run
 ```
 
-Storybook 是隔离 UI fixtures，不会写真实草稿。社区项目，按 [MIT](LICENSE) 开源。
+社区项目，按 [MIT](LICENSE) 开源。

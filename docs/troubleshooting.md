@@ -29,7 +29,7 @@
 ## 图片问题
 
 - `image_unsupported`：检查 `probe().capabilities.image`；当前仅 Desktop 2.4.5 开放图片能力。
-- `image_unreachable`：URL 图片需可匿名读取并允许网页 CORS；检查 HTTP 状态、地址、CSP 和 8 秒读取超时。
+- `image_unreachable`：Desktop 无法下载 URL；检查地址、HTTP 状态、签名是否有效和 8 秒超时。下载不受网页 CORS 限制，但不继承网页登录 Cookie。
 - `invalid_payload`：确保是真实 PNG，最多 512 KiB、宽高各最多 4096、总像素最多 800 万。base64 应为标准带 padding 的编码，data URL 前缀应为 `data:image/png;base64,`。
 
 URL 的文件扩展名和响应 MIME 不代替实际 PNG 字节检查。Blob/File 输入则同时要求 MIME 为 `image/png`。
